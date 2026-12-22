@@ -1,0 +1,29 @@
+<resources>
+    <string name="app_name">Jejak</string>
+    <string name="nav_today">Hari Ini</string>
+    <string name="nav_tasks">Tugas</string>
+    <string name="nav_focus">Fokus</string>
+    <string name="nav_journal">Jurnal</string>
+    <string name="nav_insights">Ritme</string>
+    <string name="action_add_habit">Tambah kebiasaan</string>
+    <string name="action_add_task">Tambah tugas</string>
+    <string name="action_add_journal">Tulis jurnal</string>
+    <string name="action_open_assistant">Asisten tugas</string>
+    <string name="action_settings">Pengaturan</string>
+    <string name="action_toggle_theme">Ganti tema gelap atau terang</string>
+    <string name="action_save">Simpan</string>
+    <string name="action_cancel">Batal</string>
+    <string name="action_delete">Hapus</string>
+    <string name="action_edit">Ubah</string>
+    <string name="action_add">Tambah</string>
+    <string name="action_back">Kembali</string>
+    <string name="action_close">Tutup</string>
+    <string name="empty_habits_title">Halaman masih tenang</string>
+    <string name="empty_habits_desc">Mulai dari satu kebiasaan kecil hari ini. Ritme dibangun perlahan, bukan sekaligus.</string>
+    <string name="empty_tasks_title">Belum ada tugas tercatat</string>
+    <string name="empty_tasks_desc">Tambahkan tugas individu atau kelompok lengkap dengan tenggat waktunya.</string>
+    <string name="empty_journal_title">Belum ada catatan refleksi</string>
+    <string name="empty_journal_desc">Tulis beberapa kalimat tentang hari ini — pikiran sederhana pun layak disimpan.</string>
+    <string name="local_storage_note">Semua kebiasaan, tugas, dan jurnal tersimpan lokal di perangkat tanpa perlu login. Hanya pesan ke Asisten AI yang diproses lewat cloud untuk mengatur tugas Anda.</string>
+    <string name="editorial_artwork_desc">Ilustrasi meja jurnal terbuka dengan secangkir teh hangat dan tangkai daun kering</string>
+</resources>

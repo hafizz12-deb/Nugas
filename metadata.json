@@ -1,0 +1,6 @@
+{
+  "name": "Jejak",
+  "description": "Pelacak kebiasaan, pengatur tugas ber-deadline, dan jurnal harian lokal bernuansa editorial minimal hangat.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
