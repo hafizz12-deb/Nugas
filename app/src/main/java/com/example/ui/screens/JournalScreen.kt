@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -367,8 +368,6 @@ fun JournalEditorScreen(
     onDelete: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    BackHandler { onBack() }
-
     val ext = JejakThemeTokens.colors
     val dateKey = existingEntry?.dateKey ?: initialDateKey
     var title by remember(existingEntry) { mutableStateOf(existingEntry?.title.orEmpty()) }
@@ -377,6 +376,17 @@ fun JournalEditorScreen(
     var promptIndex by remember { mutableIntStateOf(0) }
     var showPrompt by remember(existingEntry) { mutableStateOf(existingEntry == null || existingEntry.promptUsed.isNotBlank()) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showDiscardConfirm by remember { mutableStateOf(false) }
+
+    val hasUnsavedChanges = title != existingEntry?.title.orEmpty() ||
+        body != existingEntry?.body.orEmpty() ||
+        mood != existingEntry?.moodEnum()
+
+    fun attemptExit() {
+        if (hasUnsavedChanges) showDiscardConfirm = true else onBack()
+    }
+
+    BackHandler { attemptExit() }
 
     val activePrompt = if (existingEntry != null && existingEntry.promptUsed.isNotBlank() && promptIndex == 0) {
         existingEntry.promptUsed
@@ -399,7 +409,7 @@ fun JournalEditorScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            IconButton(onClick = onBack, modifier = Modifier.testTag("journal_editor_back")) {
+            IconButton(onClick = { attemptExit() }, modifier = Modifier.testTag("journal_editor_back")) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                     contentDescription = stringResource(R.string.action_back),
@@ -541,7 +551,7 @@ fun JournalEditorScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(340.dp),
+                    .heightIn(min = 280.dp),
             ) {
                 if (body.isEmpty()) {
                     Text(
@@ -558,7 +568,8 @@ fun JournalEditorScreen(
                     ),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     modifier = Modifier
-                        .fillMaxSize()
+                        .fillMaxWidth()
+                        .heightIn(min = 280.dp)
                         .testTag("journal_body_input"),
                 )
             }
@@ -594,6 +605,19 @@ fun JournalEditorScreen(
                 onDelete(existingEntry.id)
             },
             onDismiss = { showDeleteConfirm = false },
+        )
+    }
+
+    if (showDiscardConfirm) {
+        EditorialConfirmDialog(
+            title = "Buang perubahan?",
+            message = "Catatan yang belum disimpan akan hilang jika kamu kembali sekarang.",
+            confirmLabel = "Buang",
+            onConfirm = {
+                showDiscardConfirm = false
+                onBack()
+            },
+            onDismiss = { showDiscardConfirm = false },
         )
     }
 }

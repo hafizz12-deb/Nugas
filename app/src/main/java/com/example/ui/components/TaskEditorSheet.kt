@@ -323,7 +323,7 @@ fun TaskEditorSheet(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = if (hasDeadlineTime) {
-                                String.format("%02d:%02d", selectedHour, selectedMinute)
+                                String.format(java.util.Locale.US, "%02d:%02d", selectedHour, selectedMinute)
                             } else {
                                 "Atur jam"
                             },

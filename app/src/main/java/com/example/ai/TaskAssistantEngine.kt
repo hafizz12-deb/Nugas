@@ -63,7 +63,7 @@ data class AssistantTaskAction(
     val title: String = "",
     val note: String = "",
     val deadlineIso: String? = null,
-    val isGroup: Boolean = false,
+    val isGroup: Boolean? = null,
     val members: List<String> = emptyList(),
 )
 
@@ -264,7 +264,11 @@ class TaskAssistantEngine {
                             title = obj.optString("title", "").trim(),
                             note = obj.optString("note", "").trim(),
                             deadlineIso = rawDeadline,
-                            isGroup = obj.optBoolean("isGroup", members.isNotEmpty()),
+                            isGroup = if (obj.has("isGroup") && !obj.isNull("isGroup")) {
+                                obj.optBoolean("isGroup")
+                            } else {
+                                null
+                            },
                             members = members,
                         ),
                     )

@@ -233,6 +233,11 @@ fun InsightsScreen(
                             text = item.habit.title,
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp),
                         )
                         Text(
                             text = "${(item.rate * 100).toInt()}%",
