@@ -1,5 +1,9 @@
 package com.example.ui.components
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
@@ -12,29 +16,40 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -55,26 +70,38 @@ import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
+import com.example.data.local.SubjectEntity
+import com.example.data.local.SubjectPalette
 import com.example.data.local.TaskWithMembers
 import com.example.ui.theme.JejakThemeTokens
 import com.example.util.DateUtils
+import com.example.util.TaskPhotoStorage
+import kotlinx.coroutines.launch
+import java.io.File
 import java.util.Calendar
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun TaskEditorSheet(
     editingTask: TaskWithMembers?,
+    subjects: List<SubjectEntity>,
+    onAddSubject: (name: String, colorHex: Long, onCreated: (Long) -> Unit) -> Unit,
     onDismiss: () -> Unit,
     onSave: (
         id: Long,
@@ -84,17 +111,25 @@ fun TaskEditorSheet(
         hasDeadlineTime: Boolean,
         isGroup: Boolean,
         memberNames: List<String>,
+        subjectId: Long?,
+        photoPath: String?,
         isCompleted: Boolean,
         completedAt: Long?,
         createdAt: Long,
     ) -> Unit,
     onDelete: (Long) -> Unit,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val ext = JejakThemeTokens.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var title by remember(editingTask) { mutableStateOf(editingTask?.task?.title.orEmpty()) }
     var note by remember(editingTask) { mutableStateOf(editingTask?.task?.note.orEmpty()) }
+    var selectedSubjectId by remember(editingTask) { mutableStateOf(editingTask?.task?.subjectId) }
+    var photoPath by remember(editingTask) { mutableStateOf(editingTask?.task?.photoPath) }
+    var isSavingPhoto by remember { mutableStateOf(false) }
+    var pendingCameraFile by remember { mutableStateOf<File?>(null) }
     var deadlineMillis by remember(editingTask) { mutableStateOf(editingTask?.task?.deadlineEpochMillis) }
     var hasDeadlineTime by remember(editingTask) { mutableStateOf(editingTask?.task?.hasDeadlineTime ?: false) }
 
@@ -121,9 +156,54 @@ fun TaskEditorSheet(
     var memberError by remember { mutableStateOf<String?>(null) }
     var titleError by remember { mutableStateOf(false) }
 
+    var showSubjectPicker by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            isSavingPhoto = true
+            scope.launch {
+                val saved = TaskPhotoStorage.saveFromUri(context, uri)
+                if (saved != null) {
+                    val old = photoPath
+                    photoPath = saved
+                    if (old != null && old != editingTask?.task?.photoPath) {
+                        TaskPhotoStorage.deleteIfInternal(context, old)
+                    }
+                }
+                isSavingPhoto = false
+            }
+        }
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+    ) { success: Boolean ->
+        val file = pendingCameraFile
+        pendingCameraFile = null
+        if (success && file != null) {
+            isSavingPhoto = true
+            scope.launch {
+                val saved = TaskPhotoStorage.saveFromCameraFile(context, file)
+                if (saved != null) {
+                    val old = photoPath
+                    photoPath = saved
+                    if (old != null && old != editingTask?.task?.photoPath) {
+                        TaskPhotoStorage.deleteIfInternal(context, old)
+                    }
+                }
+                isSavingPhoto = false
+            }
+        } else {
+            runCatching { file?.delete() }
+        }
+    }
+
+    val selectedSubject = subjects.firstOrNull { it.id == selectedSubjectId }
 
     fun addMember() {
         val cleaned = memberInput.trim()
@@ -199,7 +279,7 @@ fun TaskEditorSheet(
                     if (titleError && it.isNotBlank()) titleError = false
                 },
                 label = { Text("Judul tugas") },
-                placeholder = { Text("Mis. Presentasi Desain Produk") },
+                placeholder = { Text("Mis. Latihan Soal Integral") },
                 isError = titleError,
                 supportingText = if (titleError) {
                     { Text("Judul tugas wajib diisi.") }
@@ -222,7 +302,7 @@ fun TaskEditorSheet(
                 value = note,
                 onValueChange = { note = it },
                 label = { Text("Catatan singkat (opsional)") },
-                placeholder = { Text("Poin penting atau tautan referensi...") },
+                placeholder = { Text("Poin penting atau halaman buku...") },
                 minLines = 2,
                 maxLines = 4,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
@@ -232,6 +312,212 @@ fun TaskEditorSheet(
                     .fillMaxWidth()
                     .testTag("task_note_input"),
             )
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            // Mata Pelajaran Selector Button
+            MonoEyebrow(text = "Mata pelajaran")
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .height(52.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(
+                        width = 1.dp,
+                        color = if (selectedSubject != null) {
+                            Color(selectedSubject.colorHex).copy(alpha = 0.6f)
+                        } else {
+                            ext.hairline
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                    )
+                    .clickable { showSubjectPicker = true }
+                    .padding(horizontal = 14.dp)
+                    .testTag("subject_picker_button"),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (selectedSubject != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(Color(selectedSubject.colorHex)),
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = selectedSubject.name,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.MenuBook,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = "Pilih mata pelajaran",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "Buka daftar mata pelajaran",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            // Optional Task Photo Attachment
+            MonoEyebrow(text = "Lampiran foto (opsional)")
+            Spacer(modifier = Modifier.height(8.dp))
+            if (isSavingPhoto) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .border(1.dp, ext.hairline, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "Menyimpan foto...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else if (!photoPath.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(168.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(1.dp, ext.hairline, RoundedCornerShape(12.dp)),
+                ) {
+                    LocalTaskPhoto(
+                        photoPath = photoPath,
+                        contentDescription = "Foto lampiran tugas",
+                        contentScale = ContentScale.Crop,
+                        maxDimension = 960,
+                        showSpinner = true,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color.Black.copy(alpha = 0.68f))
+                                .clickable {
+                                    photoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                    )
+                                }
+                                .padding(horizontal = 10.dp)
+                                .testTag("replace_task_photo_button"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Ganti",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color.Black.copy(alpha = 0.68f))
+                                .clickable {
+                                    val old = photoPath
+                                    photoPath = null
+                                    if (old != null && old != editingTask?.task?.photoPath) {
+                                        TaskPhotoStorage.deleteIfInternal(context, old)
+                                    }
+                                }
+                                .testTag("remove_task_photo_button"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Hapus foto",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("pick_task_photo_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.AddPhotoAlternate,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Pilih foto", style = MaterialTheme.typography.labelLarge)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val (file, uri) = TaskPhotoStorage.createCameraCaptureUri(context)
+                            pendingCameraFile = file
+                            cameraLauncher.launch(uri)
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("capture_task_photo_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PhotoCamera,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Kamera", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
 
             Spacer(modifier = Modifier.height(20.dp))
             HairlineRule()
@@ -518,7 +804,6 @@ fun TaskEditorSheet(
                             titleError = true
                             return@Button
                         }
-                        // If user typed a member name but forgot to press Add, gracefully include it
                         val finalMembers = members.toMutableList()
                         val pendingMember = memberInput.trim()
                         if (isGroup && pendingMember.isNotEmpty() && finalMembers.none { it.equals(pendingMember, ignoreCase = true) }) {
@@ -532,6 +817,8 @@ fun TaskEditorSheet(
                             hasDeadlineTime,
                             isGroup,
                             if (isGroup) finalMembers else emptyList(),
+                            selectedSubjectId,
+                            photoPath,
                             editingTask?.task?.isCompleted ?: false,
                             editingTask?.task?.completedAt,
                             editingTask?.task?.createdAt ?: System.currentTimeMillis(),
@@ -553,6 +840,24 @@ fun TaskEditorSheet(
 
             Spacer(modifier = Modifier.height(20.dp))
         }
+    }
+
+    if (showSubjectPicker) {
+        SubjectPickerDialog(
+            subjects = subjects,
+            selectedSubjectId = selectedSubjectId,
+            onSelect = { id ->
+                selectedSubjectId = id
+                showSubjectPicker = false
+            },
+            onCreateNew = { newName, colorHex ->
+                onAddSubject(newName, colorHex) { createdId ->
+                    selectedSubjectId = createdId
+                }
+                showSubjectPicker = false
+            },
+            onDismiss = { showSubjectPicker = false },
+        )
     }
 
     if (showDatePicker) {
@@ -636,6 +941,253 @@ fun TaskEditorSheet(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SubjectPickerDialog(
+    subjects: List<SubjectEntity>,
+    selectedSubjectId: Long?,
+    onSelect: (Long?) -> Unit,
+    onCreateNew: (name: String, colorHex: Long) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val ext = JejakThemeTokens.colors
+    var addingCustom by remember { mutableStateOf(false) }
+    var newName by remember { mutableStateOf("") }
+    var newColorHex by remember { mutableLongStateOf(SubjectPalette.swatches.first()) }
+    var nameError by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        title = {
+            Column {
+                MonoEyebrow(
+                    text = if (addingCustom) "Mapel baru" else "Daftar mapel",
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = if (addingCustom) "Tambah mata pelajaran" else "Pilih mata pelajaran",
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+            }
+        },
+        text = {
+            if (!addingCustom) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 310.dp),
+                    ) {
+                        item {
+                            SubjectPickerRow(
+                                name = "Tanpa mata pelajaran",
+                                color = null,
+                                selected = selectedSubjectId == null,
+                                onClick = { onSelect(null) },
+                            )
+                            HairlineRule()
+                        }
+                        items(subjects, key = { it.id }) { subject ->
+                            SubjectPickerRow(
+                                name = subject.name,
+                                color = Color(subject.colorHex),
+                                selected = selectedSubjectId == subject.id,
+                                onClick = { onSelect(subject.id) },
+                            )
+                            HairlineRule()
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    // Pinned bottom button to add a custom subject not yet in the list
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                                RoundedCornerShape(10.dp),
+                            )
+                            .clickable { addingCustom = true }
+                            .padding(horizontal = 14.dp)
+                            .testTag("add_new_subject_trigger"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Tambah mata pelajaran baru",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            } else {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = {
+                            newName = it
+                            if (nameError != null) nameError = null
+                        },
+                        label = { Text("Nama mata pelajaran") },
+                        placeholder = { Text("Mis. Bahasa Jepang, Robotika") },
+                        isError = nameError != null,
+                        supportingText = nameError?.let { err -> { Text(err) } },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("new_subject_name_input"),
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    MonoEyebrow(text = "Pilih warna penanda")
+                    Spacer(modifier = Modifier.height(10.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SubjectPalette.swatches.forEach { hex ->
+                            val selected = newColorHex == hex
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .clickable { newColorHex = hex },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(if (selected) 30.dp else 26.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(hex))
+                                        .border(
+                                            width = if (selected) 2.5.dp else 1.dp,
+                                            color = if (selected) MaterialTheme.colorScheme.onBackground else ext.hairline,
+                                            shape = CircleShape,
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (selected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "Warna dipilih",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (addingCustom) {
+                TextButton(
+                    onClick = {
+                        val cleaned = newName.trim()
+                        when {
+                            cleaned.isEmpty() -> nameError = "Nama mata pelajaran wajib diisi."
+                            subjects.any { it.name.equals(cleaned, ignoreCase = true) } ->
+                                nameError = "Mata pelajaran \"$cleaned\" sudah tersedia."
+                            else -> onCreateNew(cleaned, newColorHex)
+                        }
+                    },
+                    modifier = Modifier.testTag("confirm_new_subject_button"),
+                ) {
+                    Text(
+                        text = "Simpan & pilih",
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    if (addingCustom) {
+                        addingCustom = false
+                        nameError = null
+                    } else {
+                        onDismiss()
+                    }
+                },
+            ) {
+                Text(
+                    text = if (addingCustom) "Kembali" else "Tutup",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
+        },
+    )
+}
+
+@Composable
+private fun SubjectPickerRow(
+    name: String,
+    color: Color?,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .height(48.dp)
+            .clickable { onClick() }
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (color != null) {
+            Box(
+                modifier = Modifier
+                    .size(12.dp)
+                    .clip(CircleShape)
+                    .background(color),
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(12.dp)
+                    .clip(CircleShape)
+                    .border(1.dp, JejakThemeTokens.colors.hairline, CircleShape),
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = name,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.weight(1f),
+        )
+        if (selected) {
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = "Terpilih",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
 @Composable
 private fun QuickOptionPill(
     label: String,
@@ -682,7 +1234,7 @@ private fun TypeSegmentButton(
     testTag: String,
 ) {
     val bg by animateColorAsState(
-        targetValue = if (selected) MaterialTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent,
+        targetValue = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
         label = "segBg",
     )
     val fg by animateColorAsState(

@@ -6,6 +6,8 @@ import com.example.data.local.HabitEntity
 import com.example.data.local.JejakDao
 import com.example.data.local.JournalEntryEntity
 import com.example.data.local.MoodType
+import com.example.data.local.SubjectEntity
+import com.example.data.local.SubjectPalette
 import com.example.data.local.TaskEntity
 import com.example.data.local.TaskWithMembers
 import com.example.util.DateUtils
@@ -15,8 +17,37 @@ class JejakRepository(private val dao: JejakDao) {
     val activeHabits: Flow<List<HabitEntity>> = dao.observeActiveHabits()
     val allHabits: Flow<List<HabitEntity>> = dao.observeAllHabits()
     val allCheckins: Flow<List<DailyCheckinEntity>> = dao.observeAllCheckins()
+    val subjects: Flow<List<SubjectEntity>> = dao.observeSubjects()
     val tasksWithMembers: Flow<List<TaskWithMembers>> = dao.observeTasksWithMembers()
     val journalEntries: Flow<List<JournalEntryEntity>> = dao.observeJournalEntries()
+
+    suspend fun ensureDefaultSubjects() {
+        if (dao.countSubjects() == 0) {
+            val defaults = SubjectPalette.defaultSmaSubjects.mapIndexed { idx, (name, colorHex) ->
+                SubjectEntity(
+                    name = name,
+                    colorHex = colorHex,
+                    isDefault = true,
+                    sortOrder = idx,
+                )
+            }
+            dao.insertSubjects(defaults)
+        }
+    }
+
+    suspend fun addSubject(name: String, colorHex: Long): Long {
+        val clean = name.trim()
+        if (clean.isEmpty()) return 0L
+        val nextOrder = dao.countSubjects()
+        return dao.insertSubject(
+            SubjectEntity(
+                name = clean,
+                colorHex = colorHex,
+                isDefault = false,
+                sortOrder = nextOrder,
+            ),
+        )
+    }
 
     suspend fun saveHabit(
         id: Long = 0L,
@@ -90,6 +121,8 @@ class JejakRepository(private val dao: JejakDao) {
         hasDeadlineTime: Boolean,
         isGroup: Boolean,
         memberNames: List<String>,
+        subjectId: Long? = null,
+        photoPath: String? = null,
         isCompleted: Boolean = false,
         completedAt: Long? = null,
         createdAt: Long = System.currentTimeMillis(),
@@ -104,6 +137,8 @@ class JejakRepository(private val dao: JejakDao) {
             deadlineEpochMillis = deadlineEpochMillis,
             hasDeadlineTime = deadlineEpochMillis != null && hasDeadlineTime,
             isGroup = isGroup,
+            subjectId = subjectId,
+            photoPath = photoPath?.takeIf { it.isNotBlank() },
             isCompleted = isCompleted,
             completedAt = if (isCompleted) (completedAt ?: now) else null,
             createdAt = if (id == 0L) now else createdAt,

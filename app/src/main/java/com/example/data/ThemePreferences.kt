@@ -16,9 +16,9 @@ private val Context.jejakThemeDataStore: DataStore<Preferences> by preferencesDa
 class ThemePreferences(private val context: Context) {
     private val darkModeKey = booleanPreferencesKey("is_dark_mode")
 
-    /** Default theme is Dark mode as requested by the user. */
+    /** Default theme is Light mode (warm cotton) as requested by the user. */
     val isDarkMode: Flow<Boolean> = context.jejakThemeDataStore.data.map { prefs ->
-        prefs[darkModeKey] ?: true
+        prefs[darkModeKey] ?: false
     }
 
     suspend fun setDarkMode(enabled: Boolean) {

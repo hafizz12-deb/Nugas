@@ -15,14 +15,14 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BarChart
-import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DoNotDisturbOn
 import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BarChart
-import androidx.compose.material.icons.rounded.Book
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DoNotDisturbOn
 import androidx.compose.material.icons.rounded.TaskAlt
@@ -64,13 +64,15 @@ import com.example.data.local.TaskWithMembers
 import com.example.notifications.TaskReminderScheduler
 import com.example.ui.components.EditorialBackdrop
 import com.example.ui.components.HabitEditorSheet
+import com.example.ui.components.QuizAttemptState
 import com.example.ui.components.SettingsSheet
+import com.example.ui.components.TaskDetailSheet
 import com.example.ui.components.TaskEditorSheet
+import com.example.ui.components.TaskQuizDialog
 import com.example.ui.screens.AssistantScreen
 import com.example.ui.screens.FocusScreen
 import com.example.ui.screens.InsightsScreen
 import com.example.ui.screens.JournalEditorScreen
-import com.example.ui.screens.JournalScreen
 import com.example.ui.screens.TasksScreen
 import com.example.ui.screens.TodayScreen
 import com.example.util.DateUtils
@@ -78,7 +80,6 @@ import com.example.util.DateUtils
 private const val ROUTE_TODAY = "today"
 private const val ROUTE_TASKS = "tasks"
 private const val ROUTE_FOCUS = "focus"
-private const val ROUTE_JOURNAL = "journal"
 private const val ROUTE_INSIGHTS = "insights"
 private const val ROUTE_JOURNAL_EDITOR = "journal_editor"
 private const val ROUTE_ASSISTANT = "assistant"
@@ -95,7 +96,7 @@ private val topDestinations = listOf(
     NavDestination(ROUTE_TODAY, R.string.nav_today, Icons.Rounded.CheckCircle, Icons.Outlined.CheckCircle, "nav_today"),
     NavDestination(ROUTE_TASKS, R.string.nav_tasks, Icons.Rounded.TaskAlt, Icons.Outlined.TaskAlt, "nav_tasks"),
     NavDestination(ROUTE_FOCUS, R.string.nav_focus, Icons.Rounded.DoNotDisturbOn, Icons.Outlined.DoNotDisturbOn, "nav_focus"),
-    NavDestination(ROUTE_JOURNAL, R.string.nav_journal, Icons.Rounded.Book, Icons.Outlined.Book, "nav_journal"),
+    NavDestination(ROUTE_ASSISTANT, R.string.nav_assistant, Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_assistant"),
     NavDestination(ROUTE_INSIGHTS, R.string.nav_insights, Icons.Rounded.BarChart, Icons.Outlined.BarChart, "nav_insights"),
 )
 
@@ -110,16 +111,21 @@ fun JejakApp(viewModel: JejakViewModel) {
     val isDarkMode by viewModel.isDarkMode.collectAsStateWithLifecycle()
     val todayState by viewModel.todayState.collectAsStateWithLifecycle()
     val tasksState by viewModel.tasksState.collectAsStateWithLifecycle()
+    val subjects by viewModel.subjects.collectAsStateWithLifecycle()
     val focusConfig by viewModel.focusConfig.collectAsStateWithLifecycle()
     val journalState by viewModel.journalState.collectAsStateWithLifecycle()
     val insightsState by viewModel.insightsState.collectAsStateWithLifecycle()
     val allHabits by viewModel.allHabits.collectAsStateWithLifecycle()
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
     val isAssistantLoading by viewModel.isAssistantLoading.collectAsStateWithLifecycle()
+    val attachedAssistantTask by viewModel.attachedAssistantTask.collectAsStateWithLifecycle()
+    val quizAttempts by viewModel.quizAttempts.collectAsStateWithLifecycle()
+    val activeQuizId by viewModel.activeQuizId.collectAsStateWithLifecycle()
 
     var showHabitSheet by remember { mutableStateOf(false) }
     var editingHabit by remember { mutableStateOf<HabitEntity?>(null) }
 
+    var detailTaskId by remember { mutableStateOf<Long?>(null) }
     var showTaskSheet by remember { mutableStateOf(false) }
     var editingTask by remember { mutableStateOf<TaskWithMembers?>(null) }
 
@@ -278,21 +284,6 @@ fun JejakApp(viewModel: JejakViewModel) {
                                     )
                                 }
                             }
-                            ROUTE_JOURNAL -> {
-                                FloatingActionButton(
-                                    onClick = { openJournalEditor(null, DateUtils.todayKey()) },
-                                    shape = RoundedCornerShape(14.dp),
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                                    elevation = FloatingActionButtonDefaults.elevation(2.dp),
-                                    modifier = Modifier.testTag("fab_add_journal"),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Add,
-                                        contentDescription = stringResource(R.string.action_add_journal),
-                                    )
-                                }
-                            }
                         }
                     },
                 ) { innerPadding ->
@@ -338,15 +329,14 @@ fun JejakApp(viewModel: JejakViewModel) {
                                     onToggleTheme = { viewModel.toggleTheme() },
                                     onOpenAssistant = {
                                         requestNotifPermissionIfNeeded()
-                                        navController.navigate(ROUTE_ASSISTANT) {
-                                            launchSingleTop = true
-                                        }
+                                        navigateTop(ROUTE_ASSISTANT)
                                     },
                                     onFilterChange = { viewModel.setTaskFilter(it) },
+                                    onSubjectFilterChange = { viewModel.setSubjectFilter(it) },
+                                    onToggleSortBySubject = { viewModel.toggleSortBySubject() },
                                     onToggleTask = { viewModel.toggleTaskCompleted(it) },
-                                    onEditTask = { task ->
-                                        editingTask = task
-                                        showTaskSheet = true
+                                    onOpenTaskDetail = { task ->
+                                        detailTaskId = task.task.id
                                     },
                                     onAddTask = {
                                         editingTask = null
@@ -368,18 +358,6 @@ fun JejakApp(viewModel: JejakViewModel) {
                                     onStopFocus = { viewModel.stopFocusSession() },
                                     onToggleBlockedApp = { viewModel.toggleBlockedApp(it) },
                                     onAddCustomPackage = { viewModel.addCustomBlockedPackage(it) },
-                                )
-                            }
-
-                            composable(ROUTE_JOURNAL) {
-                                JournalScreen(
-                                    state = journalState,
-                                    isDarkMode = isDarkMode,
-                                    onToggleTheme = { viewModel.toggleTheme() },
-                                    onSearchChange = { viewModel.updateJournalSearch(it) },
-                                    onToggleMoodFilter = { viewModel.toggleJournalMoodFilter(it) },
-                                    onOpenEntry = { entry -> openJournalEditor(entry) },
-                                    onNewEntry = { openJournalEditor(null, DateUtils.todayKey()) },
                                 )
                             }
 
@@ -421,8 +399,22 @@ fun JejakApp(viewModel: JejakViewModel) {
                                 AssistantScreen(
                                     messages = chatMessages,
                                     isLoading = isAssistantLoading,
-                                    onSendMessage = { viewModel.sendAssistantMessage(it) },
-                                    onBack = { navController.popBackStack() },
+                                    isDarkMode = isDarkMode,
+                                    allTasks = tasksState.allTasks,
+                                    subjects = subjects,
+                                    attachedTask = attachedAssistantTask,
+                                    quizAttempts = quizAttempts,
+                                    onToggleTheme = { viewModel.toggleTheme() },
+                                    onAttachTask = { viewModel.attachTaskToAssistant(it) },
+                                    onClearAttachedTask = { viewModel.clearAttachedAssistantTask() },
+                                    onClearChat = { viewModel.clearAssistantChat() },
+                                    onSendMessage = { text, photoPath ->
+                                        viewModel.sendAssistantMessage(text, photoPath)
+                                    },
+                                    onGenerateQuiz = { topic, count ->
+                                        viewModel.generateQuiz(topicPrompt = topic, questionCount = count)
+                                    },
+                                    onOpenQuiz = { quizId -> viewModel.openQuiz(quizId) },
                                 )
                             }
                         }
@@ -447,11 +439,67 @@ fun JejakApp(viewModel: JejakViewModel) {
         )
     }
 
+    val liveDetailTask = detailTaskId?.let { id ->
+        tasksState.allTasks.firstOrNull { it.task.id == id }
+    }
+    if (liveDetailTask != null) {
+        val detailSubject = liveDetailTask.task.subjectId?.let { sid ->
+            subjects.firstOrNull { it.id == sid }
+        }
+        TaskDetailSheet(
+            item = liveDetailTask,
+            subject = detailSubject,
+            onDismiss = { detailTaskId = null },
+            onToggleComplete = { viewModel.toggleTaskCompleted(liveDetailTask) },
+            onEdit = {
+                detailTaskId = null
+                editingTask = liveDetailTask
+                showTaskSheet = true
+            },
+            onDelete = {
+                detailTaskId = null
+                viewModel.deleteTask(liveDetailTask.task.id)
+            },
+            onAskAssistant = {
+                detailTaskId = null
+                viewModel.attachTaskToAssistant(liveDetailTask.task.id)
+                navigateTop(ROUTE_ASSISTANT)
+            },
+            onCreateQuiz = {
+                val targetId = liveDetailTask.task.id
+                detailTaskId = null
+                viewModel.attachTaskToAssistant(targetId)
+                navigateTop(ROUTE_ASSISTANT)
+                viewModel.generateQuiz(topicPrompt = "", taskIdOverride = targetId, questionCount = 5)
+            },
+        )
+    }
+
+    val activeQuiz = activeQuizId?.let { qid ->
+        chatMessages.firstNotNullOfOrNull { msg -> msg.quiz?.takeIf { it.id == qid } }
+    }
+    if (activeQuiz != null) {
+        TaskQuizDialog(
+            quiz = activeQuiz,
+            attempt = quizAttempts[activeQuiz.id] ?: QuizAttemptState(),
+            onSelectOption = { qIdx, optIdx ->
+                viewModel.selectQuizOption(activeQuiz.id, qIdx, optIdx)
+            },
+            onSubmit = { viewModel.submitQuiz(activeQuiz.id) },
+            onRetry = { viewModel.retryQuiz(activeQuiz.id) },
+            onDismiss = { viewModel.closeQuiz() },
+        )
+    }
+
     if (showTaskSheet) {
         TaskEditorSheet(
             editingTask = editingTask,
+            subjects = subjects,
+            onAddSubject = { name, colorHex, onCreated ->
+                viewModel.addSubject(name, colorHex, onCreated)
+            },
             onDismiss = { showTaskSheet = false },
-            onSave = { id, title, note, deadline, hasTime, isGroup, members, isCompleted, completedAt, createdAt ->
+            onSave = { id, title, note, deadline, hasTime, isGroup, members, subjectId, photoPath, isCompleted, completedAt, createdAt ->
                 if (deadline != null) {
                     requestNotifPermissionIfNeeded()
                 }
@@ -463,6 +511,8 @@ fun JejakApp(viewModel: JejakViewModel) {
                     hasDeadlineTime = hasTime,
                     isGroup = isGroup,
                     memberNames = members,
+                    subjectId = subjectId,
+                    photoPath = photoPath,
                     isCompleted = isCompleted,
                     completedAt = completedAt,
                     createdAt = createdAt,

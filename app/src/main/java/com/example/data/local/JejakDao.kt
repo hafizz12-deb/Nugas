@@ -88,6 +88,22 @@ interface JejakDao {
         return taskId
     }
 
+    // Subjects (Mata Pelajaran)
+    @Query("SELECT * FROM subjects ORDER BY sortOrder ASC, name ASC")
+    fun observeSubjects(): Flow<List<SubjectEntity>>
+
+    @Query("SELECT COUNT(*) FROM subjects")
+    suspend fun countSubjects(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSubject(subject: SubjectEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertSubjects(subjects: List<SubjectEntity>)
+
+    @Query("DELETE FROM subjects WHERE id = :subjectId")
+    suspend fun deleteSubjectById(subjectId: Long)
+
     // Journals
     @Query("SELECT * FROM journal_entries ORDER BY dateKey DESC, updatedAt DESC")
     fun observeJournalEntries(): Flow<List<JournalEntryEntity>>

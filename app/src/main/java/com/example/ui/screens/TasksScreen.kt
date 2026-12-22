@@ -24,11 +24,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Schedule
@@ -46,18 +49,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.local.SubjectEntity
 import com.example.data.local.TaskFilter
 import com.example.data.local.TaskWithMembers
 import com.example.ui.TasksUiState
+import androidx.compose.ui.layout.ContentScale
 import com.example.ui.components.EditorialEmptyState
 import com.example.ui.components.EditorialStampCheckbox
 import com.example.ui.components.HairlineRule
+import com.example.ui.components.LocalTaskPhoto
 import com.example.ui.components.MonoEyebrow
 import com.example.ui.theme.JejakThemeTokens
 import com.example.ui.theme.MonoMetricLarge
@@ -70,13 +77,16 @@ fun TasksScreen(
     onToggleTheme: () -> Unit,
     onOpenAssistant: () -> Unit,
     onFilterChange: (TaskFilter) -> Unit,
+    onSubjectFilterChange: (Long?) -> Unit,
+    onToggleSortBySubject: () -> Unit,
     onToggleTask: (TaskWithMembers) -> Unit,
-    onEditTask: (TaskWithMembers) -> Unit,
+    onOpenTaskDetail: (TaskWithMembers) -> Unit,
     onAddTask: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val ext = JejakThemeTokens.colors
     val expandedMembers = remember { mutableStateMapOf<Long, Boolean>() }
+    val subjectsById = remember(state.subjects) { state.subjects.associateBy { it.id } }
 
     LazyColumn(
         modifier = modifier
@@ -163,10 +173,8 @@ fun TasksScreen(
             HairlineRule()
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Filter Strip
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            // Primary Filter Strip
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(TaskFilter.entries) { filter ->
                     val selected = state.activeFilter == filter
                     val bg by animateColorAsState(
@@ -208,17 +216,106 @@ fun TasksScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(18.dp))
+            // Color-coded Subject Sort & Filter Strip
+            if (state.subjects.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (state.sortBySubject) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                else Color.Transparent,
+                            )
+                            .border(
+                                1.dp,
+                                if (state.sortBySubject) MaterialTheme.colorScheme.primary else ext.hairline,
+                                RoundedCornerShape(10.dp),
+                            )
+                            .clickable { onToggleSortBySubject() }
+                            .padding(horizontal = 10.dp)
+                            .testTag("sort_by_subject_toggle"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Sort,
+                            contentDescription = "Urutkan per mata pelajaran",
+                            tint = if (state.sortBySubject) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = if (state.sortBySubject) "Mapel" else "Tenggat",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (state.sortBySubject) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    LazyRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(state.subjects, key = { it.id }) { subject ->
+                            val selected = state.selectedSubjectId == subject.id
+                            val subjColor = Color(subject.colorHex)
+                            Row(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (selected) subjColor.copy(alpha = 0.20f)
+                                        else MaterialTheme.colorScheme.surfaceContainerLow,
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (selected) subjColor else ext.hairline,
+                                        RoundedCornerShape(10.dp),
+                                    )
+                                    .clickable { onSubjectFilterChange(subject.id) }
+                                    .padding(horizontal = 12.dp)
+                                    .testTag("subject_filter_${subject.id}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(subjColor),
+                                )
+                                Text(
+                                    text = subject.name,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
             HairlineRule()
         }
 
         if (state.filteredTasks.isEmpty()) {
             item {
-                val (emptyTitle, emptyDesc) = when (state.activeFilter) {
-                    TaskFilter.SELESAI -> "Belum ada tugas selesai" to "Tugas yang sudah Anda tuntaskan akan diarsipkan rapi di sini."
-                    TaskFilter.KELOMPOK -> "Belum ada tugas kelompok" to "Pilih opsi Kelompok saat menambah tugas untuk mencatat nama anggota."
-                    TaskFilter.INDIVIDU -> "Belum ada tugas individu" to "Catat tugas pribadi lengkap dengan tenggat waktunya."
-                    TaskFilter.SEMUA -> stringResource(R.string.empty_tasks_title) to stringResource(R.string.empty_tasks_desc)
+                val (emptyTitle, emptyDesc) = when {
+                    state.selectedSubjectId != null -> {
+                        val sName = subjectsById[state.selectedSubjectId]?.name ?: "mapel ini"
+                        "Belum ada tugas $sName" to "Tambahkan tugas baru atau ketuk chip $sName lagi untuk menampilkan semua."
+                    }
+                    state.activeFilter == TaskFilter.SELESAI -> "Belum ada tugas selesai" to "Tugas yang sudah Anda tuntaskan akan diarsipkan rapi di sini."
+                    state.activeFilter == TaskFilter.KELOMPOK -> "Belum ada tugas kelompok" to "Pilih opsi Kelompok saat menambah tugas untuk mencatat nama anggota."
+                    state.activeFilter == TaskFilter.INDIVIDU -> "Belum ada tugas individu" to "Catat tugas pribadi lengkap dengan tenggat waktunya."
+                    else -> stringResource(R.string.empty_tasks_title) to stringResource(R.string.empty_tasks_desc)
                 }
                 EditorialEmptyState(
                     title = emptyTitle,
@@ -233,17 +330,20 @@ fun TasksScreen(
             itemsIndexed(
                 items = state.filteredTasks,
                 key = { _, item -> item.task.id },
+                contentType = { _, _ -> "task_row" },
             ) { index, item ->
                 val isExpanded = expandedMembers[item.task.id] ?: true
+                val subject = item.task.subjectId?.let { subjectsById[it] }
                 EditorialTaskRow(
                     index = index + 1,
                     item = item,
+                    subject = subject,
                     isMembersExpanded = isExpanded,
                     onToggleMembersExpanded = {
                         expandedMembers[item.task.id] = !isExpanded
                     },
                     onToggleDone = { onToggleTask(item) },
-                    onEdit = { onEditTask(item) },
+                    onOpenDetail = { onOpenTaskDetail(item) },
                 )
                 HairlineRule()
             }
@@ -255,7 +355,7 @@ fun TasksScreen(
 private fun MiniCounter(
     label: String,
     value: String,
-    valueColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onBackground,
+    valueColor: Color = MaterialTheme.colorScheme.onBackground,
 ) {
     Column(horizontalAlignment = Alignment.End) {
         Text(text = value, style = MonoMetricLarge, color = valueColor)
@@ -272,19 +372,22 @@ private fun MiniCounter(
 private fun EditorialTaskRow(
     index: Int,
     item: TaskWithMembers,
+    subject: SubjectEntity?,
     isMembersExpanded: Boolean,
     onToggleMembersExpanded: () -> Unit,
     onToggleDone: () -> Unit,
-    onEdit: () -> Unit,
+    onOpenDetail: () -> Unit,
 ) {
     val ext = JejakThemeTokens.colors
     val task = item.task
-    val memberNames = item.orderedMemberNames()
-    val deadlineInfo = DateUtils.describeDeadline(
-        deadlineMillis = task.deadlineEpochMillis,
-        hasTime = task.hasDeadlineTime,
-        isCompleted = task.isCompleted,
-    )
+    val memberNames = remember(item.members) { item.orderedMemberNames() }
+    val deadlineInfo = remember(task.deadlineEpochMillis, task.hasDeadlineTime, task.isCompleted) {
+        DateUtils.describeDeadline(
+            deadlineMillis = task.deadlineEpochMillis,
+            hasTime = task.hasDeadlineTime,
+            isCompleted = task.isCompleted,
+        )
+    }
     val deadlineColor = when (deadlineInfo.urgency) {
         DateUtils.DeadlineUrgency.OVERDUE -> ext.danger
         DateUtils.DeadlineUrgency.TODAY -> ext.brass
@@ -295,7 +398,7 @@ private fun EditorialTaskRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onEdit() }
+            .clickable { onOpenDetail() }
             .padding(vertical = 12.dp)
             .testTag("task_row_${task.id}"),
     ) {
@@ -341,11 +444,36 @@ private fun EditorialTaskRow(
                 }
                 Spacer(modifier = Modifier.height(8.dp))
 
-                // Metadata: Deadline + Individu / Kelompok badge
+                // Metadata: Colored Subject Badge + Deadline + Individu / Kelompok badge
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    if (subject != null) {
+                        val subjColor = Color(subject.colorHex)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(subjColor.copy(alpha = 0.16f))
+                                .border(1.dp, subjColor.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(subjColor),
+                            )
+                            Text(
+                                text = subject.name.uppercase(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onBackground,
+                            )
+                        }
+                    }
+
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -401,7 +529,44 @@ private fun EditorialTaskRow(
                             },
                         )
                     }
+                    if (!task.photoPath.isNullOrBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(ext.brassContainer.copy(alpha = 0.55f))
+                                .border(1.dp, ext.brass.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Image,
+                                contentDescription = null,
+                                tint = ext.brass,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = "FOTO",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ext.brass,
+                            )
+                        }
+                    }
                 }
+            }
+
+            if (!task.photoPath.isNullOrBlank()) {
+                LocalTaskPhoto(
+                    photoPath = task.photoPath,
+                    contentDescription = "Lampiran foto ${task.title}",
+                    contentScale = ContentScale.Crop,
+                    maxDimension = 160,
+                    modifier = Modifier
+                        .padding(end = 6.dp, top = 2.dp)
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .border(1.dp, ext.hairline, RoundedCornerShape(8.dp)),
+                )
             }
 
             EditorialStampCheckbox(

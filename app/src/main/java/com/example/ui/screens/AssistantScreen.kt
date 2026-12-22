@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
-import androidx.activity.compose.BackHandler
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,12 +18,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -28,11 +33,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.Quiz
+import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,38 +55,62 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.ai.TaskQuiz
+import com.example.data.local.SubjectEntity
+import com.example.data.local.TaskWithMembers
 import com.example.ui.components.HairlineRule
+import com.example.ui.components.LocalTaskPhoto
 import com.example.ui.components.MonoEyebrow
+import com.example.ui.components.QuizAttemptState
+import com.example.ui.components.QuizBuilderDialog
+import com.example.ui.components.TaskPhotoLightboxDialog
 import com.example.ui.theme.JejakThemeTokens
+import com.example.util.TaskPhotoStorage
+import kotlinx.coroutines.launch
 
 data class AssistantChatMessage(
     val id: Long = System.nanoTime(),
     val isUser: Boolean,
     val text: String,
     val actionSummaries: List<String> = emptyList(),
+    val photoPath: String? = null,
+    val taskTitleBadge: String? = null,
+    val quiz: TaskQuiz? = null,
     val isError: Boolean = false,
 )
 
 private val quickSuggestions = listOf(
+    "Buat kuis berdasarkan tugas 01",
     "Tambah tugas Laporan AI deadline besok jam 20:00 kelompok sama Raka, Sinta",
-    "Buat tugas individu baca bab 4 lusa",
     "Daftar tugas yang belum selesai apa saja?",
+)
+
+private val solverSuggestions = listOf(
+    "Bantu jelaskan & selesaikan soal di foto ini",
+    "Buatkan langkah pengerjaan bertahap",
+    "Bantu rangkum poin penting tugas ini",
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -79,27 +118,70 @@ private val quickSuggestions = listOf(
 fun AssistantScreen(
     messages: List<AssistantChatMessage>,
     isLoading: Boolean,
-    onSendMessage: (String) -> Unit,
-    onBack: () -> Unit,
+    isDarkMode: Boolean,
+    allTasks: List<TaskWithMembers>,
+    subjects: List<SubjectEntity>,
+    attachedTask: TaskWithMembers?,
+    quizAttempts: Map<Long, QuizAttemptState>,
+    onToggleTheme: () -> Unit,
+    onAttachTask: (Long) -> Unit,
+    onClearAttachedTask: () -> Unit,
+    onClearChat: () -> Unit,
+    onSendMessage: (text: String, photoPath: String?) -> Unit,
+    onGenerateQuiz: (topicPrompt: String, questionCount: Int) -> Unit,
+    onOpenQuiz: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    BackHandler { onBack() }
-
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val ext = JejakThemeTokens.colors
+    val subjectsById = remember(subjects) { subjects.associateBy { it.id } }
+    val attachedTaskSubject = attachedTask?.task?.subjectId?.let { subjectsById[it] }
+    val activeTasks = remember(allTasks) { allTasks.filter { !it.task.isCompleted } }
+
     var input by remember { mutableStateOf("") }
+    var pendingPhotoPath by remember { mutableStateOf<String?>(null) }
+    var isPickingPhoto by remember { mutableStateOf(false) }
+    var lightboxPhoto by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var showTaskPicker by remember { mutableStateOf(false) }
+    var showQuizBuilder by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
-    LaunchedEffect(messages.size, isLoading) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.size - 1)
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            isPickingPhoto = true
+            scope.launch {
+                val saved = TaskPhotoStorage.saveFromUri(context, uri)
+                if (saved != null) {
+                    val prev = pendingPhotoPath
+                    pendingPhotoPath = saved
+                    if (prev != null && prev != attachedTask?.task?.photoPath) {
+                        TaskPhotoStorage.deleteIfInternal(context, prev)
+                    }
+                }
+                isPickingPhoto = false
+            }
         }
     }
 
-    fun send() {
-        val text = input.trim()
-        if (text.isEmpty() || isLoading) return
-        input = ""
-        onSendMessage(text)
+    LaunchedEffect(messages.size, isLoading) {
+        if (messages.isNotEmpty()) {
+            listState.scrollToItem(messages.size - 1)
+        }
+    }
+
+    val effectivePhotoPath = pendingPhotoPath ?: attachedTask?.task?.photoPath
+    val canSend = (input.isNotBlank() || !effectivePhotoPath.isNullOrBlank()) && !isLoading && !isPickingPhoto
+
+    fun send(overrideText: String? = null) {
+        val text = (overrideText ?: input).trim()
+        if ((text.isEmpty() && effectivePhotoPath.isNullOrBlank()) || isLoading) return
+        val photoToSend = pendingPhotoPath
+        if (overrideText == null) input = ""
+        pendingPhotoPath = null
+        onSendMessage(text, photoToSend)
     }
 
     Column(
@@ -107,35 +189,157 @@ fun AssistantScreen(
             .fillMaxSize()
             .imePadding(),
     ) {
-        Row(
+        // Editorial Top-Level Masthead
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .widthIn(max = 680.dp)
+                .align(Alignment.CenterHorizontally)
+                .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
         ) {
-            IconButton(onClick = onBack, modifier = Modifier.testTag("assistant_back_button")) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = stringResource(R.string.action_back),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                MonoEyebrow(
+                    text = if (attachedTask != null) "Tutor & kuis tugas" else "Asisten pintar",
+                    color = MaterialTheme.colorScheme.primary,
                 )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (messages.isNotEmpty()) {
+                        IconButton(
+                            onClick = onClearChat,
+                            modifier = Modifier.testTag("assistant_clear_chat_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteSweep,
+                                contentDescription = "Bersihkan obrolan",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(21.dp),
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onToggleTheme,
+                        modifier = Modifier.testTag("assistant_theme_toggle"),
+                    ) {
+                        Icon(
+                            imageVector = if (isDarkMode) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                            contentDescription = stringResource(R.string.action_toggle_theme),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
+                }
             }
-            Spacer(modifier = Modifier.width(4.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                MonoEyebrow(text = "Otomatisasi tugas", color = MaterialTheme.colorScheme.primary)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom,
+            ) {
                 Text(
-                    text = "Asisten Tugas",
-                    style = MaterialTheme.typography.headlineSmall,
+                    text = "Asisten",
+                    style = MaterialTheme.typography.displayLarge,
                     color = MaterialTheme.colorScheme.onBackground,
                 )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(bottom = 6.dp, end = 8.dp),
+                ) {
+                    // Quick Quiz Builder Pill
+                    Row(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(ext.brassContainer.copy(alpha = 0.72f))
+                            .border(1.dp, ext.brass.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                            .clickable(enabled = !isLoading) { showQuizBuilder = true }
+                            .padding(horizontal = 12.dp)
+                            .testTag("assistant_open_quiz_builder_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Quiz,
+                            contentDescription = null,
+                            tint = ext.brass,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "Buat kuis",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                    }
+                }
             }
-            Icon(
-                imageVector = Icons.Outlined.AutoAwesome,
-                contentDescription = null,
-                tint = ext.brass,
-                modifier = Modifier
-                    .padding(end = 16.dp)
-                    .size(20.dp),
-            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Quick Action Chips: Attach existing task
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (attachedTask != null) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                else MaterialTheme.colorScheme.surfaceContainerLow,
+                            )
+                            .border(
+                                1.dp,
+                                if (attachedTask != null) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                else ext.hairline,
+                                RoundedCornerShape(10.dp),
+                            )
+                            .clickable { showTaskPicker = true }
+                            .padding(horizontal = 12.dp)
+                            .testTag("assistant_pick_task_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.TaskAlt,
+                            contentDescription = null,
+                            tint = if (attachedTask != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = attachedTask?.task?.title ?: "Hubungkan tugas",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (attachedTask != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (attachedTask != null) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                .border(1.dp, ext.hairline, RoundedCornerShape(10.dp))
+                                .clickable { onClearAttachedTask() }
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Lepas tugas",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
         }
         HairlineRule()
 
@@ -154,34 +358,99 @@ fun AssistantScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 24.dp),
+                            .padding(vertical = 10.dp),
                     ) {
                         Text(
-                            text = "Atur tugas cukup dengan mengetik.",
-                            style = MaterialTheme.typography.displaySmall,
+                            text = if (attachedTask != null) {
+                                "Siap belajar & latihan soal."
+                            } else {
+                                "Tanya, atur tugas, atau buat kuis."
+                            },
+                            style = MaterialTheme.typography.headlineLarge,
                             color = MaterialTheme.colorScheme.onBackground,
                         )
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Sebutkan judul, tenggat waktu, atau nama anggota kelompok. Asisten akan langsung menambah, menyelesaikan, atau memperbarui daftar tugasmu.",
+                            text = if (attachedTask != null) {
+                                "Terhubung ke \"${attachedTask.task.title}\". Minta penjelasan langkah demi langkah atau langsung buat latihan soal pilihan ganda."
+                            } else {
+                                "Kelola tugas cukup dengan mengetik, lampirkan foto soal, atau minta buat latihan soal dari nomor tugas (mis. tugas 03)."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Spacer(modifier = Modifier.height(20.dp))
-                        MonoEyebrow(text = "Contoh perintah")
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        // Feature Card: Latihan soal
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(ext.brassContainer.copy(alpha = 0.28f))
+                                .border(1.dp, ext.brass.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                                .clickable(enabled = !isLoading) { showQuizBuilder = true }
+                                .padding(16.dp)
+                                .testTag("empty_create_quiz_card"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(ext.brass.copy(alpha = 0.2f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Quiz,
+                                    contentDescription = null,
+                                    tint = ext.brass,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                MonoEyebrow(text = "Latihan soal", color = ext.brass)
+                                Text(
+                                    text = if (attachedTask != null) {
+                                        "Buat kuis dari \"${attachedTask.task.title}\""
+                                    } else {
+                                        "Latihan soal pilihan ganda otomatis"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                )
+                                Text(
+                                    text = "Pilih jawaban langsung tanpa mengetik + evaluasi tiap soal.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = null,
+                                tint = ext.brass,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(18.dp))
+                        MonoEyebrow(
+                            text = if (attachedTask != null) "Pertanyaan cepat" else "Contoh perintah",
+                        )
                         Spacer(modifier = Modifier.height(10.dp))
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            quickSuggestions.forEach { sample ->
+                            val chips = if (attachedTask != null) solverSuggestions else quickSuggestions
+                            chips.forEach { sample ->
                                 Box(
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(MaterialTheme.colorScheme.surfaceContainerLow)
                                         .border(1.dp, ext.hairline, RoundedCornerShape(10.dp))
-                                        .clickable { onSendMessage(sample) }
+                                        .clickable { send(sample) }
                                         .padding(horizontal = 14.dp, vertical = 10.dp),
                                 ) {
                                     Text(
@@ -196,8 +465,17 @@ fun AssistantScreen(
                 }
             }
 
-            items(messages, key = { it.id }) { msg ->
-                ChatBubble(msg = msg)
+            items(
+                items = messages,
+                key = { it.id },
+                contentType = { msg -> if (msg.quiz != null) "quiz_msg" else if (msg.isUser) "user_msg" else "ai_msg" },
+            ) { msg ->
+                ChatBubble(
+                    msg = msg,
+                    quizAttempt = msg.quiz?.let { quizAttempts[it.id] },
+                    onOpenQuiz = onOpenQuiz,
+                    onOpenPhoto = { path, title -> lightboxPhoto = path to title },
+                )
             }
 
             if (isLoading) {
@@ -213,11 +491,106 @@ fun AssistantScreen(
                             color = MaterialTheme.colorScheme.primary,
                         )
                         Text(
-                            text = "Mengatur tugas...",
+                            text = "Asisten sedang menyiapkan jawaban...",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                }
+            }
+        }
+
+        // Context Banner (linked task and/or in-chat selected photo)
+        if (attachedTask != null || pendingPhotoPath != null) {
+            HairlineRule()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 680.dp)
+                    .align(Alignment.CenterHorizontally)
+                    .background(ext.brassContainer.copy(alpha = 0.24f))
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .testTag("assistant_attached_banner"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                val thumbPath = pendingPhotoPath ?: attachedTask?.task?.photoPath
+                if (!thumbPath.isNullOrBlank()) {
+                    LocalTaskPhoto(
+                        photoPath = thumbPath,
+                        contentDescription = "Foto terlampir",
+                        contentScale = ContentScale.Crop,
+                        maxDimension = 256,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(1.dp, ext.brass.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                            .clickable {
+                                lightboxPhoto = thumbPath to (attachedTask?.task?.title ?: "Lampiran foto")
+                            },
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(ext.brassContainer.copy(alpha = 0.6f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.AutoAwesome,
+                            contentDescription = null,
+                            tint = ext.brass,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (attachedTaskSubject != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(attachedTaskSubject.colorHex)),
+                            )
+                        }
+                        MonoEyebrow(
+                            text = if (pendingPhotoPath != null) "Foto tambahan terlampir" else "Terhubung ke tugas",
+                            color = ext.brass,
+                        )
+                    }
+                    Text(
+                        text = attachedTask?.task?.title ?: "Siap dianalisis bersama pesanmu",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        if (pendingPhotoPath != null) {
+                            val old = pendingPhotoPath
+                            pendingPhotoPath = null
+                            if (old != attachedTask?.task?.photoPath) {
+                                TaskPhotoStorage.deleteIfInternal(context, old)
+                            }
+                        } else {
+                            onClearAttachedTask()
+                        }
+                    },
+                    modifier = Modifier.testTag("assistant_detach_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Lepaskan lampiran",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
         }
@@ -228,14 +601,42 @@ fun AssistantScreen(
                 .fillMaxWidth()
                 .widthIn(max = 680.dp)
                 .align(Alignment.CenterHorizontally)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            IconButton(
+                onClick = {
+                    photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                    )
+                },
+                enabled = !isLoading && !isPickingPhoto,
+                modifier = Modifier.testTag("assistant_attach_photo_button"),
+            ) {
+                if (isPickingPhoto) {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(20.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.AddPhotoAlternate,
+                        contentDescription = "Lampirkan foto soal",
+                        tint = if (pendingPhotoPath != null) ext.brass else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             OutlinedTextField(
                 value = input,
                 onValueChange = { input = it },
-                placeholder = { Text("Ketik perintah tugas...") },
+                placeholder = {
+                    Text(
+                        if (attachedTask != null) "Tanya tentang tugas ini..."
+                        else "Ketik perintah atau tanya soal...",
+                    )
+                },
                 singleLine = false,
                 maxLines = 4,
                 keyboardOptions = KeyboardOptions(
@@ -259,27 +660,198 @@ fun AssistantScreen(
                     .size(50.dp)
                     .clip(CircleShape)
                     .background(
-                        if (input.isNotBlank() && !isLoading) MaterialTheme.colorScheme.primary
+                        if (canSend) MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.surfaceContainerHigh,
                     )
-                    .clickable(enabled = input.isNotBlank() && !isLoading) { send() }
+                    .clickable(enabled = canSend) { send() }
                     .testTag("assistant_send_button"),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.Send,
                     contentDescription = "Kirim pesan",
-                    tint = if (input.isNotBlank() && !isLoading) MaterialTheme.colorScheme.onPrimary
+                    tint = if (canSend) MaterialTheme.colorScheme.onPrimary
                     else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp),
                 )
             }
         }
     }
+
+    if (showTaskPicker) {
+        AssistantTaskPickerDialog(
+            tasks = activeTasks,
+            subjectsById = subjectsById,
+            selectedTaskId = attachedTask?.task?.id,
+            onSelect = { id ->
+                if (id == null) onClearAttachedTask() else onAttachTask(id)
+                showTaskPicker = false
+            },
+            onDismiss = { showTaskPicker = false },
+        )
+    }
+
+    if (showQuizBuilder) {
+        QuizBuilderDialog(
+            attachedTask = attachedTask,
+            attachedSubjectName = attachedTaskSubject?.name,
+            onConfirm = { topic, count ->
+                showQuizBuilder = false
+                onGenerateQuiz(topic, count)
+            },
+            onDismiss = { showQuizBuilder = false },
+        )
+    }
+
+    lightboxPhoto?.let { (path, title) ->
+        TaskPhotoLightboxDialog(
+            photoPath = path,
+            title = title,
+            onDismiss = { lightboxPhoto = null },
+        )
+    }
 }
 
 @Composable
-private fun ChatBubble(msg: AssistantChatMessage) {
+private fun AssistantTaskPickerDialog(
+    tasks: List<TaskWithMembers>,
+    subjectsById: Map<Long, SubjectEntity>,
+    selectedTaskId: Long?,
+    onSelect: (Long?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val ext = JejakThemeTokens.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        title = {
+            Column {
+                MonoEyebrow(text = "Konteks belajar", color = MaterialTheme.colorScheme.primary)
+                Text("Pilih tugas", style = MaterialTheme.typography.headlineSmall)
+            }
+        },
+        text = {
+            if (tasks.isEmpty()) {
+                Text(
+                    text = "Belum ada tugas aktif. Anda tetap bisa membuat kuis dengan mengetik nama materi langsung.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp),
+                ) {
+                    if (selectedTaskId != null) {
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
+                                    .clickable { onSelect(null) }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Tanpa konteks tugas",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            HairlineRule()
+                        }
+                    }
+                    items(
+                        items = tasks,
+                        key = { it.task.id },
+                        contentType = { "picker_task" },
+                    ) { item ->
+                        val taskNumber = (tasks.indexOf(item) + 1).toString().padStart(2, '0')
+                        val subj = item.task.subjectId?.let { subjectsById[it] }
+                        val selected = selectedTaskId == item.task.id
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .clickable { onSelect(item.task.id) }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = taskNumber,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (selected) MaterialTheme.colorScheme.primary else ext.inkSubtle,
+                                modifier = Modifier.width(24.dp),
+                            )
+                            if (subj != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(subj.colorHex)),
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .border(1.dp, ext.hairline, CircleShape),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.task.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (subj != null || !item.task.photoPath.isNullOrBlank()) {
+                                    Text(
+                                        text = buildString {
+                                            if (subj != null) append(subj.name)
+                                            if (!item.task.photoPath.isNullOrBlank()) {
+                                                if (isNotEmpty()) append(" · ")
+                                                append("Ada foto")
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = "Terpilih",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                        HairlineRule()
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Tutup", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+    )
+}
+
+@Composable
+private fun ChatBubble(
+    msg: AssistantChatMessage,
+    quizAttempt: QuizAttemptState?,
+    onOpenQuiz: (Long) -> Unit,
+    onOpenPhoto: (path: String, title: String) -> Unit,
+) {
     val ext = JejakThemeTokens.colors
     val align = if (msg.isUser) Alignment.End else Alignment.Start
     val bg = when {
@@ -299,12 +871,51 @@ private fun ChatBubble(msg: AssistantChatMessage) {
     ) {
         Column(
             modifier = Modifier
-                .widthIn(max = 310.dp)
+                .widthIn(max = 320.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .background(bg)
                 .border(1.dp, border, RoundedCornerShape(14.dp))
                 .padding(horizontal = 14.dp, vertical = 12.dp),
         ) {
+            if (!msg.taskTitleBadge.isNullOrBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.TaskAlt,
+                        contentDescription = null,
+                        tint = ext.brass,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = msg.taskTitleBadge,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.brass,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+            if (!msg.photoPath.isNullOrBlank()) {
+                LocalTaskPhoto(
+                    photoPath = msg.photoPath,
+                    contentDescription = "Foto yang dikirim",
+                    contentScale = ContentScale.Crop,
+                    maxDimension = 720,
+                    showSpinner = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(150.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .border(1.dp, ext.hairline, RoundedCornerShape(10.dp))
+                        .clickable {
+                            onOpenPhoto(msg.photoPath, msg.taskTitleBadge ?: "Lampiran foto")
+                        },
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+            }
             if (msg.isError) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -329,6 +940,16 @@ private fun ChatBubble(msg: AssistantChatMessage) {
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onBackground,
             )
+
+            if (msg.quiz != null) {
+                Spacer(modifier = Modifier.height(12.dp))
+                QuizMessageCard(
+                    quiz = msg.quiz,
+                    attempt = quizAttempt ?: QuizAttemptState(),
+                    onOpen = { onOpenQuiz(msg.quiz.id) },
+                )
+            }
+
             if (msg.actionSummaries.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(10.dp))
                 HairlineRule()
@@ -354,6 +975,84 @@ private fun ChatBubble(msg: AssistantChatMessage) {
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun QuizMessageCard(
+    quiz: TaskQuiz,
+    attempt: QuizAttemptState,
+    onOpen: () -> Unit,
+) {
+    val ext = JejakThemeTokens.colors
+    val total = quiz.questions.size
+    val score = attempt.scoreFor(quiz)
+    val accent = if (attempt.isSubmitted) ext.sage else ext.brass
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+            .padding(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MonoEyebrow(text = quiz.subjectLabel, color = accent)
+            Text(
+                text = if (attempt.isSubmitted) "SKOR $score/$total" else "$total SOAL",
+                style = MaterialTheme.typography.labelSmall,
+                color = accent,
+            )
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = quiz.title,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        if (quiz.topicSummary.isNotBlank()) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = quiz.topicSummary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        Button(
+            onClick = onOpen,
+            shape = RoundedCornerShape(9.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = accent,
+                contentColor = Color(0xFF1A1613),
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("open_quiz_card_${quiz.id}"),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Quiz,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = when {
+                    attempt.isSubmitted -> "Lihat evaluasi & ulangi"
+                    attempt.selectedAnswers.isNotEmpty() -> "Lanjutkan kuis (${attempt.selectedAnswers.size}/$total)"
+                    else -> "Mulai kuis"
+                },
+                style = MaterialTheme.typography.labelLarge,
+            )
         }
     }
 }

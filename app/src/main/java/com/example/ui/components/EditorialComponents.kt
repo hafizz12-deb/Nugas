@@ -38,7 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -80,17 +80,18 @@ fun EditorialBackdrop(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .drawBehind {
-                drawRect(color = bg)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(glow.copy(alpha = glowAlpha), Color.Transparent),
-                        center = Offset(size.width * 0.88f, size.height * 0.04f),
-                        radius = size.width * 0.95f,
-                    ),
-                    center = Offset(size.width * 0.88f, size.height * 0.04f),
-                    radius = size.width * 0.95f,
+            .drawWithCache {
+                val center = Offset(size.width * 0.88f, size.height * 0.04f)
+                val radius = size.width * 0.95f
+                val brush = Brush.radialGradient(
+                    colors = listOf(glow.copy(alpha = glowAlpha), Color.Transparent),
+                    center = center,
+                    radius = radius.coerceAtLeast(1f),
                 )
+                onDrawBehind {
+                    drawRect(color = bg)
+                    drawCircle(brush = brush, center = center, radius = radius)
+                }
             },
     ) {
         content()
@@ -458,6 +459,12 @@ fun HeatmapCanvas12Weeks(
         val cellW = (size.width - gapPx * (cols - 1)) / cols
         val cellH = (size.height - gapPx * (rows - 1)) / rows
         val side = minOf(cellW, cellH)
+        val cellSize = Size(side, side)
+        val cellRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+        val selectedRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+        val selectedOffset = 1.5.dp.toPx()
+        val selectedSize = Size(side + 3.dp.toPx(), side + 3.dp.toPx())
+        val selectedStroke = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx())
         val totalGridWidth = side * cols + gapPx * (cols - 1)
         val startX = (size.width - totalGridWidth) / 2f
 
@@ -465,32 +472,30 @@ fun HeatmapCanvas12Weeks(
             val week = weeks[col]
             for (row in 0 until week.size) {
                 val day = week[row]
+                if (day.isFuture) continue
                 val x = startX + col * (side + gapPx)
                 val y = row * (side + gapPx)
                 val cellColor = when {
-                    day.isFuture -> Color.Transparent
                     day.ratio <= 0f -> emptyColor
                     day.ratio < 0.34f -> accentColor.copy(alpha = 0.28f)
                     day.ratio < 0.67f -> accentColor.copy(alpha = 0.56f)
                     day.ratio < 1f -> accentColor.copy(alpha = 0.80f)
                     else -> accentColor
                 }
-                if (!day.isFuture) {
+                drawRoundRect(
+                    color = cellColor,
+                    topLeft = Offset(x, y),
+                    size = cellSize,
+                    cornerRadius = cellRadius,
+                )
+                if (day.dateKey == selectedDateKey) {
                     drawRoundRect(
-                        color = cellColor,
-                        topLeft = Offset(x, y),
-                        size = Size(side, side),
-                        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                        color = selectedOutline,
+                        topLeft = Offset(x - selectedOffset, y - selectedOffset),
+                        size = selectedSize,
+                        cornerRadius = selectedRadius,
+                        style = selectedStroke,
                     )
-                    if (day.dateKey == selectedDateKey) {
-                        drawRoundRect(
-                            color = selectedOutline,
-                            topLeft = Offset(x - 1.5.dp.toPx(), y - 1.5.dp.toPx()),
-                            size = Size(side + 3.dp.toPx(), side + 3.dp.toPx()),
-                            cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx()),
-                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx()),
-                        )
-                    }
                 }
             }
         }

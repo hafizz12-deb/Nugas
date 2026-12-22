@@ -87,7 +87,7 @@ private val JejakShapes = Shapes(
     extraLarge = RoundedCornerShape(24.dp),
 )
 
-val LocalJejakColors = staticCompositionLocalOf { DarkJejakExtended }
+val LocalJejakColors = staticCompositionLocalOf { LightJejakExtended }
 
 object JejakThemeTokens {
     val colors: JejakExtendedColors
@@ -98,7 +98,7 @@ object JejakThemeTokens {
 
 @Composable
 fun JejakTheme(
-    darkTheme: Boolean = true,
+    darkTheme: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val colorScheme = if (darkTheme) JejakDarkColorScheme else JejakLightColorScheme

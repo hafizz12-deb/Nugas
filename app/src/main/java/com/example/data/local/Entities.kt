@@ -66,6 +66,50 @@ data class DailyCheckinEntity(
     fun moodEnum(): MoodType? = MoodType.fromKey(moodKey)
 }
 
+@Entity(tableName = "subjects")
+data class SubjectEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val name: String,
+    val colorHex: Long,
+    val isDefault: Boolean = false,
+    val sortOrder: Int = 0,
+)
+
+object SubjectPalette {
+    val swatches: List<Long> = listOf(
+        0xFF5E84A2, // Biru Tinta
+        0xFFC96A52, // Terakota
+        0xFF6B8E78, // Sage
+        0xFF8B72A8, // Lembayung
+        0xFFC4934E, // Oker Emas
+        0xFF5D8E5A, // Daun Zaitun
+        0xFFA87B5A, // Karamel
+        0xFF4F8A8B, // Pirus Teduh
+        0xFF9C6A82, // Mawar Debu
+        0xFF4F7DA1, // Biru Baja
+        0xFFB85A5A, // Merah Bata
+        0xFF5E9484, // Zamrud Lembut
+    )
+
+    val defaultSmaSubjects: List<Pair<String, Long>> = listOf(
+        "Matematika" to 0xFF5E84A2,
+        "Bahasa Indonesia" to 0xFFC96A52,
+        "Bahasa Inggris" to 0xFF6B8E78,
+        "Fisika" to 0xFF8B72A8,
+        "Kimia" to 0xFFC4934E,
+        "Biologi" to 0xFF5D8E5A,
+        "Sejarah" to 0xFFA87B5A,
+        "Geografi" to 0xFF4F8A8B,
+        "Ekonomi" to 0xFFB88642,
+        "Sosiologi" to 0xFF9C6A82,
+        "Informatika" to 0xFF4F7DA1,
+        "Pendidikan Agama" to 0xFF7B8C5E,
+        "PPKn" to 0xFFB85A5A,
+        "Seni Budaya" to 0xFFB07898,
+        "Penjasorkes" to 0xFF5E9484,
+    )
+}
+
 @Entity(tableName = "tasks")
 data class TaskEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
@@ -75,6 +119,8 @@ data class TaskEntity(
     val hasDeadlineTime: Boolean = false,
     val isGroup: Boolean = false,
     val isCompleted: Boolean = false,
+    val subjectId: Long? = null,
+    val photoPath: String? = null,
     val completedAt: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),

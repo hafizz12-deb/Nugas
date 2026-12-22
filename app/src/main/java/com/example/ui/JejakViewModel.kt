@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AssistantActionType
 import com.example.ai.TaskAssistantEngine
+import com.example.ai.TaskQuiz
 import com.example.data.JejakRepository
 import com.example.data.ThemePreferences
 import com.example.data.local.DailyCheckinEntity
@@ -13,6 +14,7 @@ import com.example.data.local.HabitCategory
 import com.example.data.local.HabitEntity
 import com.example.data.local.JournalEntryEntity
 import com.example.data.local.MoodType
+import com.example.data.local.SubjectEntity
 import com.example.data.local.TaskEntity
 import com.example.data.local.TaskFilter
 import com.example.data.local.TaskWithMembers
@@ -20,19 +22,27 @@ import com.example.focus.FocusMonitorService
 import com.example.focus.FocusPreferences
 import com.example.focus.FocusSessionConfig
 import com.example.notifications.TaskReminderScheduler
+import com.example.ui.components.QuizAttemptState
+import com.example.ui.components.TaskPhotoMemoryCache
 import com.example.ui.screens.AssistantChatMessage
 import com.example.util.DateUtils
+import com.example.util.TaskPhotoStorage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 private const val TAG = "JejakViewModel"
+private val TASK_NUMBER_REF_REGEX = Regex("(?:\\btugas|\\bnomor|\\bno\\.?|#)\\s*0?(\\d+)", RegexOption.IGNORE_CASE)
+private val QUIZ_INTENT_REGEX = Regex("\\b(kuis|quiz|latihan\\s*soal|buat(?:kan)?\\s*soal|bikin\\s*soal)\\b", RegexOption.IGNORE_CASE)
+private val QUIZ_COUNT_REGEX = Regex("(\\d+)\\s*soal\\b", RegexOption.IGNORE_CASE)
 
 data class HabitDayItem(
     val habit: HabitEntity,
@@ -65,7 +75,10 @@ data class TodayUiState(
 data class TasksUiState(
     val allTasks: List<TaskWithMembers> = emptyList(),
     val filteredTasks: List<TaskWithMembers> = emptyList(),
+    val subjects: List<SubjectEntity> = emptyList(),
     val activeFilter: TaskFilter = TaskFilter.SEMUA,
+    val selectedSubjectId: Long? = null,
+    val sortBySubject: Boolean = false,
     val activeCount: Int = 0,
     val groupCount: Int = 0,
     val overdueCount: Int = 0,
@@ -117,7 +130,7 @@ class JejakViewModel(
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
-            initialValue = true,
+            initialValue = false,
         )
 
     val focusConfig: StateFlow<FocusSessionConfig> = focusPreferences.config
@@ -129,14 +142,39 @@ class JejakViewModel(
 
     private val selectedDateKey = MutableStateFlow(DateUtils.todayKey())
     private val taskFilter = MutableStateFlow(TaskFilter.SEMUA)
+    private val selectedSubjectFilterId = MutableStateFlow<Long?>(null)
+    private val sortTasksBySubject = MutableStateFlow(false)
     private val journalSearch = MutableStateFlow("")
     private val journalMoodFilter = MutableStateFlow<MoodType?>(null)
+
+    init {
+        viewModelScope.launch {
+            repository.ensureDefaultSubjects()
+        }
+    }
+
+    val subjects: StateFlow<List<SubjectEntity>> = repository.subjects
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _chatMessages = MutableStateFlow<List<AssistantChatMessage>>(emptyList())
     val chatMessages: StateFlow<List<AssistantChatMessage>> = _chatMessages.asStateFlow()
 
     private val _isAssistantLoading = MutableStateFlow(false)
     val isAssistantLoading: StateFlow<Boolean> = _isAssistantLoading.asStateFlow()
+
+    private val _attachedAssistantTaskId = MutableStateFlow<Long?>(null)
+    val attachedAssistantTask: StateFlow<TaskWithMembers?> = combine(
+        _attachedAssistantTaskId,
+        repository.tasksWithMembers,
+    ) { attachedId, tasks ->
+        if (attachedId == null) null else tasks.firstOrNull { it.task.id == attachedId }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    private val _quizAttempts = MutableStateFlow<Map<Long, QuizAttemptState>>(emptyMap())
+    val quizAttempts: StateFlow<Map<Long, QuizAttemptState>> = _quizAttempts.asStateFlow()
+
+    private val _activeQuizId = MutableStateFlow<Long?>(null)
+    val activeQuizId: StateFlow<Long?> = _activeQuizId.asStateFlow()
 
     val allHabits: StateFlow<List<HabitEntity>> = repository.allHabits
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -201,12 +239,17 @@ class JejakViewModel(
             nextUrgentTask = urgentTasks.firstOrNull(),
             hasJournalForSelectedDay = journals.any { it.dateKey == dateKey },
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), TodayUiState())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), TodayUiState())
 
     val tasksState: StateFlow<TasksUiState> = combine(
         repository.tasksWithMembers,
+        repository.subjects,
         taskFilter,
-    ) { tasks, filter ->
+        selectedSubjectFilterId,
+        sortTasksBySubject,
+    ) { tasks, subjectList, filter, subjectFilterId, sortBySubject ->
+        val subjectOrderMap = subjectList.mapIndexed { idx, s -> s.id to idx }.toMap()
         val activeTasks = tasks.filter { !it.task.isCompleted }
         val completedTasks = tasks.filter { it.task.isCompleted }
         val overdueCount = activeTasks.count {
@@ -216,22 +259,42 @@ class JejakViewModel(
                 false,
             ).urgency == DateUtils.DeadlineUrgency.OVERDUE
         }
-        val filtered = when (filter) {
+        val baseFiltered = when (filter) {
             TaskFilter.SEMUA -> activeTasks + completedTasks
             TaskFilter.INDIVIDU -> activeTasks.filter { !it.task.isGroup }
             TaskFilter.KELOMPOK -> activeTasks.filter { it.task.isGroup }
             TaskFilter.SELESAI -> completedTasks.sortedByDescending { it.task.completedAt ?: it.task.updatedAt }
         }
+        val subjectFiltered = if (subjectFilterId != null) {
+            baseFiltered.filter { it.task.subjectId == subjectFilterId }
+        } else {
+            baseFiltered
+        }
+        val sorted = if (sortBySubject) {
+            subjectFiltered.sortedWith(
+                compareBy<TaskWithMembers>(
+                    { it.task.isCompleted },
+                    { subjectOrderMap[it.task.subjectId] ?: Int.MAX_VALUE },
+                    { it.task.deadlineEpochMillis ?: Long.MAX_VALUE },
+                ),
+            )
+        } else {
+            subjectFiltered
+        }
         TasksUiState(
             allTasks = tasks,
-            filteredTasks = filtered,
+            filteredTasks = sorted,
+            subjects = subjectList,
             activeFilter = filter,
+            selectedSubjectId = subjectFilterId,
+            sortBySubject = sortBySubject,
             activeCount = activeTasks.size,
             groupCount = activeTasks.count { it.task.isGroup },
             overdueCount = overdueCount,
             completedCount = completedTasks.size,
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), TasksUiState())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), TasksUiState())
 
     val journalState: StateFlow<JournalUiState> = combine(
         repository.journalEntries,
@@ -256,7 +319,8 @@ class JejakViewModel(
             moodFilter = mood,
             habitCountByDate = habitCounts,
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), JournalUiState())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), JournalUiState())
 
     val insightsState: StateFlow<InsightsUiState> = combine(
         repository.activeHabits,
@@ -312,7 +376,8 @@ class JejakViewModel(
             heatmapWeeks = heatmapWeeks,
             habitBreakdown = breakdown,
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), InsightsUiState())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), InsightsUiState())
 
     // Theme
     fun toggleTheme() {
@@ -360,9 +425,24 @@ class JejakViewModel(
         viewModelScope.launch { repository.deleteHabit(habitId) }
     }
 
-    // Tasks + Deadline Notification Scheduling
+    // Tasks + Subjects + Deadline Notification Scheduling
     fun setTaskFilter(filter: TaskFilter) {
         taskFilter.value = filter
+    }
+
+    fun setSubjectFilter(subjectId: Long?) {
+        selectedSubjectFilterId.value = if (selectedSubjectFilterId.value == subjectId) null else subjectId
+    }
+
+    fun toggleSortBySubject() {
+        sortTasksBySubject.value = !sortTasksBySubject.value
+    }
+
+    fun addSubject(name: String, colorHex: Long, onCreated: (Long) -> Unit = {}) {
+        viewModelScope.launch {
+            val id = repository.addSubject(name, colorHex)
+            if (id != 0L) onCreated(id)
+        }
     }
 
     fun saveTask(
@@ -373,11 +453,17 @@ class JejakViewModel(
         hasDeadlineTime: Boolean,
         isGroup: Boolean,
         memberNames: List<String>,
+        subjectId: Long? = null,
+        photoPath: String? = null,
         isCompleted: Boolean = false,
         completedAt: Long? = null,
         createdAt: Long = System.currentTimeMillis(),
     ) {
         viewModelScope.launch {
+            val previousPhoto = if (id != 0L) {
+                tasksState.value.allTasks.firstOrNull { it.task.id == id }?.task?.photoPath
+            } else null
+
             val savedId = repository.saveTask(
                 id = id,
                 title = title,
@@ -386,11 +472,17 @@ class JejakViewModel(
                 hasDeadlineTime = hasDeadlineTime,
                 isGroup = isGroup,
                 memberNames = memberNames,
+                subjectId = subjectId,
+                photoPath = photoPath,
                 isCompleted = isCompleted,
                 completedAt = completedAt,
                 createdAt = createdAt,
             )
             if (savedId != 0L) {
+                if (previousPhoto != null && previousPhoto != photoPath) {
+                    TaskPhotoMemoryCache.evictByPath(previousPhoto)
+                    TaskPhotoStorage.deleteIfInternal(appContext, previousPhoto)
+                }
                 val taskEntity = TaskEntity(
                     id = savedId,
                     title = title.trim(),
@@ -398,6 +490,8 @@ class JejakViewModel(
                     deadlineEpochMillis = deadlineEpochMillis,
                     hasDeadlineTime = deadlineEpochMillis != null && hasDeadlineTime,
                     isGroup = isGroup,
+                    subjectId = subjectId,
+                    photoPath = photoPath,
                     isCompleted = isCompleted,
                     completedAt = completedAt,
                     createdAt = createdAt,
@@ -429,8 +523,14 @@ class JejakViewModel(
 
     fun deleteTask(taskId: Long) {
         viewModelScope.launch {
+            val existingPhoto = tasksState.value.allTasks.firstOrNull { it.task.id == taskId }?.task?.photoPath
             TaskReminderScheduler.cancelForTask(appContext, taskId)
             repository.deleteTask(taskId)
+            TaskPhotoMemoryCache.evictByPath(existingPhoto)
+            TaskPhotoStorage.deleteIfInternal(appContext, existingPhoto)
+            if (_attachedAssistantTaskId.value == taskId) {
+                _attachedAssistantTaskId.value = null
+            }
         }
     }
 
@@ -463,146 +563,409 @@ class JejakViewModel(
         viewModelScope.launch { focusPreferences.addBlockedPackage(packageName) }
     }
 
-    // AI Task Assistant
-    fun sendAssistantMessage(userText: String) {
-        val clean = userText.trim()
-        if (clean.isEmpty() || _isAssistantLoading.value) return
+    // AI Task Assistant (Task CRUD + Multimodal Photo Solver)
+    fun attachTaskToAssistant(taskId: Long) {
+        _attachedAssistantTaskId.value = taskId
+    }
 
-        val historySummary = _chatMessages.value
-            .takeLast(6)
-            .joinToString("\n") { msg ->
-                val role = if (msg.isUser) "Pengguna" else "Asisten"
-                "$role: ${msg.text}"
+    fun clearAttachedAssistantTask() {
+        _attachedAssistantTaskId.value = null
+    }
+
+    fun clearAssistantChat() {
+        _chatMessages.value = emptyList()
+        _quizAttempts.value = emptyMap()
+        _activeQuizId.value = null
+    }
+
+    fun openQuiz(quizId: Long) {
+        _activeQuizId.value = quizId
+    }
+
+    fun closeQuiz() {
+        _activeQuizId.value = null
+    }
+
+    fun selectQuizOption(quizId: Long, questionIndex: Int, optionIndex: Int) {
+        val current = _quizAttempts.value[quizId] ?: QuizAttemptState()
+        if (current.isSubmitted) return
+        val next = current.copy(selectedAnswers = current.selectedAnswers + (questionIndex to optionIndex))
+        _quizAttempts.value = _quizAttempts.value + (quizId to next)
+    }
+
+    fun submitQuiz(quizId: Long) {
+        val current = _quizAttempts.value[quizId] ?: QuizAttemptState()
+        _quizAttempts.value = _quizAttempts.value + (quizId to current.copy(isSubmitted = true))
+    }
+
+    fun retryQuiz(quizId: Long) {
+        _quizAttempts.value = _quizAttempts.value + (quizId to QuizAttemptState())
+    }
+
+    fun generateQuiz(
+        topicPrompt: String,
+        taskIdOverride: Long? = null,
+        questionCount: Int = 5,
+    ) {
+        if (_isAssistantLoading.value) return
+        val targetTaskId = taskIdOverride ?: _attachedAssistantTaskId.value
+        if (taskIdOverride != null) {
+            _attachedAssistantTaskId.value = taskIdOverride
+        }
+        val linkedTask = targetTaskId?.let { tid ->
+            tasksState.value.allTasks.firstOrNull { it.task.id == tid }
+        }
+        val cleanTopic = topicPrompt.trim()
+        if (linkedTask == null && cleanTopic.isEmpty()) return
+
+        val subjectName = linkedTask?.task?.subjectId?.let { sid ->
+            subjects.value.firstOrNull { it.id == sid }?.name
+        }
+        val userLabel = buildString {
+            append("Buatkan kuis latihan ($questionCount soal)")
+            if (linkedTask != null) {
+                append(" dari tugas \"${linkedTask.task.title}\"")
+                if (cleanTopic.isNotEmpty()) append(" — fokus: $cleanTopic")
+            } else {
+                append(" tentang $cleanTopic")
             }
+        }
 
         _chatMessages.value = _chatMessages.value + AssistantChatMessage(
             isUser = true,
-            text = clean,
+            text = userLabel,
+            photoPath = linkedTask?.task?.photoPath,
+            taskTitleBadge = linkedTask?.task?.title,
         )
         _isAssistantLoading.value = true
 
         viewModelScope.launch {
             try {
-                val currentTasks = tasksState.value.allTasks
-                val result = assistantEngine.processUserMessage(
-                    userMessage = clean,
-                    currentTasks = currentTasks,
-                    historySummary = historySummary,
-                )
+                val bitmap = TaskPhotoStorage.decodeBitmap(linkedTask?.task?.photoPath, maxDimension = 1280)
+                val quiz = try {
+                    assistantEngine.generateQuizFromTask(
+                        topicPrompt = cleanTopic,
+                        taskContext = linkedTask,
+                        subjectName = subjectName,
+                        photoBitmap = bitmap,
+                        questionCount = questionCount,
+                    )
+                } finally {
+                    bitmap?.recycle()
+                }
 
-                val executedSummaries = mutableListOf<String>()
-                for (action in result.actions) {
-                    when (action.type) {
-                        AssistantActionType.CREATE -> {
-                            if (action.title.isNotBlank()) {
-                                val (dlMillis, hasTime) = TaskAssistantEngine.parseDeadlineIso(action.deadlineIso)
-                                val createIsGroup = action.isGroup ?: action.members.isNotEmpty()
-                                val savedId = repository.saveTask(
-                                    title = action.title,
-                                    note = action.note,
-                                    deadlineEpochMillis = dlMillis,
-                                    hasDeadlineTime = hasTime,
-                                    isGroup = createIsGroup,
-                                    memberNames = action.members,
-                                )
-                                if (savedId != 0L) {
-                                    TaskReminderScheduler.scheduleForTask(
-                                        context = appContext,
-                                        task = TaskEntity(
-                                            id = savedId,
-                                            title = action.title,
-                                            note = action.note,
-                                            deadlineEpochMillis = dlMillis,
-                                            hasDeadlineTime = hasTime,
-                                            isGroup = createIsGroup,
-                                        ),
-                                        memberCount = action.members.size,
+                _quizAttempts.value = _quizAttempts.value + (quiz.id to QuizAttemptState())
+                _chatMessages.value = _chatMessages.value + AssistantChatMessage(
+                    isUser = false,
+                    text = "Kuis siap dikerjakan! Ketuk kartu di bawah untuk menjawab langsung dan melihat evaluasi tiap soal.",
+                    quiz = quiz,
+                )
+                _activeQuizId.value = quiz.id
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Quiz generation timed out", e)
+                _chatMessages.value = _chatMessages.value + AssistantChatMessage(
+                    isUser = false,
+                    text = "Pembuatan kuis terlalu lama merespons. Periksa koneksi internet lalu coba lagi.",
+                    isError = true,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Quiz generation failed", e)
+                _chatMessages.value = _chatMessages.value + AssistantChatMessage(
+                    isUser = false,
+                    text = e.localizedMessage ?: "Gagal membuat kuis. Silakan coba lagi.",
+                    isError = true,
+                )
+            } finally {
+                _isAssistantLoading.value = false
+            }
+        }
+    }
+
+    fun sendAssistantMessage(userText: String, attachedPhotoPath: String? = null) {
+        val clean = userText.trim()
+        val linkedTask = attachedAssistantTask.value
+        val effectivePhotoPath = attachedPhotoPath?.takeIf { it.isNotBlank() } ?: linkedTask?.task?.photoPath
+        if ((clean.isEmpty() && effectivePhotoPath == null) || _isAssistantLoading.value) return
+
+        val effectivePrompt = clean.ifEmpty {
+            "Bantu jelaskan dan selesaikan soal atau tugas pada foto ini secara bertahap."
+        }
+
+        val historySummary = _chatMessages.value
+            .takeLast(6)
+            .joinToString("\n") { msg ->
+                val role = if (msg.isUser) "Pengguna" else "Asisten"
+                "$role: ${msg.text.take(400)}"
+            }
+
+        _chatMessages.value = _chatMessages.value + AssistantChatMessage(
+            isUser = true,
+            text = effectivePrompt,
+            photoPath = effectivePhotoPath,
+            taskTitleBadge = linkedTask?.task?.title,
+        )
+        _isAssistantLoading.value = true
+
+        viewModelScope.launch {
+            try {
+                val displayTasks = tasksState.value.filteredTasks.ifEmpty { tasksState.value.allTasks }
+                val allTasks = tasksState.value.allTasks
+                val subjectsById = subjects.value.associate { it.id to it.name }
+
+                val isDirectQuizRequest = linkedTask != null && QUIZ_INTENT_REGEX.containsMatchIn(effectivePrompt)
+                if (isDirectQuizRequest) {
+                    val refNum = TASK_NUMBER_REF_REGEX.find(effectivePrompt)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    val quizTask = if (refNum != null && refNum >= 1) {
+                        displayTasks.getOrNull(refNum - 1) ?: allTasks.getOrNull(refNum - 1) ?: linkedTask
+                    } else {
+                        linkedTask
+                    }
+                    val requestedCount = QUIZ_COUNT_REGEX.find(effectivePrompt)
+                        ?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceIn(3, 8) ?: 5
+                    val subjectName = quizTask.task.subjectId?.let { subjectsById[it] }
+                    val photoToRead = if (quizTask.task.id == linkedTask.task.id) {
+                        effectivePhotoPath
+                    } else {
+                        quizTask.task.photoPath
+                    }
+                    val bitmap = TaskPhotoStorage.decodeBitmap(photoToRead, maxDimension = 1280)
+                    val quiz = try {
+                        assistantEngine.generateQuizFromTask(
+                            topicPrompt = effectivePrompt,
+                            taskContext = quizTask,
+                            subjectName = subjectName,
+                            photoBitmap = bitmap,
+                            questionCount = requestedCount,
+                        )
+                    } finally {
+                        bitmap?.recycle()
+                    }
+                    _quizAttempts.value = _quizAttempts.value + (quiz.id to QuizAttemptState())
+                    _chatMessages.value = _chatMessages.value + AssistantChatMessage(
+                        isUser = false,
+                        text = "Latihan soal dari tugas \"${quizTask.task.title}\" siap dikerjakan! Ketuk kartu di bawah untuk mulai menjawab dan melihat evaluasi tiap soal.",
+                        taskTitleBadge = quizTask.task.title,
+                        quiz = quiz,
+                    )
+                    _activeQuizId.value = quiz.id
+                } else if (linkedTask != null || effectivePhotoPath != null) {
+                    val subjectName = linkedTask?.task?.subjectId?.let { subjectsById[it] }
+                    val bitmap = TaskPhotoStorage.decodeBitmap(effectivePhotoPath, maxDimension = 1280)
+                    val streamingMsgId = System.nanoTime()
+                    var bubbleInserted = false
+
+                    val finalReply = try {
+                        assistantEngine.helpSolveTaskStream(
+                            userMessage = effectivePrompt,
+                            taskContext = linkedTask,
+                            subjectName = subjectName,
+                            photoBitmap = bitmap,
+                            historySummary = historySummary,
+                            onPartialText = { partial ->
+                                if (!bubbleInserted) {
+                                    bubbleInserted = true
+                                    _chatMessages.value = _chatMessages.value + AssistantChatMessage(
+                                        id = streamingMsgId,
+                                        isUser = false,
+                                        text = partial,
                                     )
-                                    val dlLabel = dlMillis?.let { " · ${DateUtils.fullDateTimeLabel(it, hasTime)}" }.orEmpty()
-                                    val groupLabel = if (createIsGroup) {
-                                        if (action.members.isNotEmpty()) " · Kelompok (${action.members.joinToString(", ")})"
-                                        else " · Kelompok"
-                                    } else " · Individu"
-                                    executedSummaries.add("Ditambahkan: ${action.title}$dlLabel$groupLabel")
-                                }
-                            }
-                        }
-                        AssistantActionType.COMPLETE -> {
-                            val target = currentTasks.firstOrNull { it.task.id == action.targetTaskId }
-                            if (target != null && !target.task.isCompleted) {
-                                repository.toggleTaskCompleted(target.task)
-                                TaskReminderScheduler.cancelForTask(appContext, target.task.id)
-                                executedSummaries.add("Ditandai selesai: ${target.task.title}")
-                            }
-                        }
-                        AssistantActionType.UNCOMPLETE -> {
-                            val target = currentTasks.firstOrNull { it.task.id == action.targetTaskId }
-                            if (target != null && target.task.isCompleted) {
-                                repository.toggleTaskCompleted(target.task)
-                                TaskReminderScheduler.scheduleForTask(appContext, target.task.copy(isCompleted = false), target.members.size)
-                                executedSummaries.add("Dibuka kembali: ${target.task.title}")
-                            }
-                        }
-                        AssistantActionType.UPDATE -> {
-                            val target = currentTasks.firstOrNull { it.task.id == action.targetTaskId }
-                            if (target != null) {
-                                val (dlMillis, hasTime) = if (action.deadlineIso != null) {
-                                    TaskAssistantEngine.parseDeadlineIso(action.deadlineIso)
                                 } else {
-                                    target.task.deadlineEpochMillis to target.task.hasDeadlineTime
+                                    _chatMessages.value = _chatMessages.value.map { msg ->
+                                        if (msg.id == streamingMsgId) msg.copy(text = partial) else msg
+                                    }
                                 }
-                                val nextTitle = action.title.ifBlank { target.task.title }
-                                val nextNote = action.note.ifBlank { target.task.note }
-                                val nextGroup = when {
-                                    action.members.isNotEmpty() -> true
-                                    action.isGroup != null -> action.isGroup
-                                    else -> target.task.isGroup
+                            },
+                        )
+                    } finally {
+                        bitmap?.recycle()
+                    }
+                    if (!bubbleInserted) {
+                        _chatMessages.value = _chatMessages.value + AssistantChatMessage(
+                            id = streamingMsgId,
+                            isUser = false,
+                            text = finalReply,
+                        )
+                    }
+                } else {
+                    val result = assistantEngine.processUserMessage(
+                        userMessage = effectivePrompt,
+                        currentTasks = displayTasks,
+                        historySummary = historySummary,
+                        subjectsById = subjectsById,
+                    )
+
+                    val executedSummaries = mutableListOf<String>()
+                    var createdQuiz: TaskQuiz? = null
+                    var quizTaskTitle: String? = null
+                    for (action in result.actions) {
+                        when (action.type) {
+                            AssistantActionType.CREATE -> {
+                                if (action.title.isNotBlank()) {
+                                    val (dlMillis, hasTime) = TaskAssistantEngine.parseDeadlineIso(action.deadlineIso)
+                                    val matchedSubject = action.subjectName?.let { raw ->
+                                        subjects.value.firstOrNull {
+                                            it.name.equals(raw, ignoreCase = true) ||
+                                                it.name.contains(raw, ignoreCase = true) ||
+                                                raw.contains(it.name, ignoreCase = true)
+                                        }
+                                    }
+                                    val isGroup = action.isGroup ?: action.members.isNotEmpty()
+                                    val savedId = repository.saveTask(
+                                        title = action.title,
+                                        note = action.note,
+                                        deadlineEpochMillis = dlMillis,
+                                        hasDeadlineTime = hasTime,
+                                        isGroup = isGroup,
+                                        memberNames = action.members,
+                                        subjectId = matchedSubject?.id,
+                                    )
+                                    if (savedId != 0L) {
+                                        TaskReminderScheduler.scheduleForTask(
+                                            context = appContext,
+                                            task = TaskEntity(
+                                                id = savedId,
+                                                title = action.title,
+                                                note = action.note,
+                                                deadlineEpochMillis = dlMillis,
+                                                hasDeadlineTime = hasTime,
+                                                isGroup = isGroup,
+                                                subjectId = matchedSubject?.id,
+                                            ),
+                                            memberCount = action.members.size,
+                                        )
+                                        val subjLabel = matchedSubject?.let { " · ${it.name}" }.orEmpty()
+                                        val dlLabel = dlMillis?.let { " · ${DateUtils.fullDateTimeLabel(it, hasTime)}" }.orEmpty()
+                                        val groupLabel = if (isGroup) {
+                                            if (action.members.isNotEmpty()) " · Kelompok (${action.members.joinToString(", ")})"
+                                            else " · Kelompok"
+                                        } else " · Individu"
+                                        executedSummaries.add("Ditambahkan: ${action.title}$subjLabel$dlLabel$groupLabel")
+                                    }
                                 }
-                                val nextMembers = if (nextGroup) {
-                                    action.members.ifEmpty { target.orderedMemberNames() }
-                                } else emptyList()
-                                repository.saveTask(
-                                    id = target.task.id,
-                                    title = nextTitle,
-                                    note = nextNote,
-                                    deadlineEpochMillis = dlMillis,
-                                    hasDeadlineTime = hasTime,
-                                    isGroup = nextGroup,
-                                    memberNames = nextMembers,
-                                    isCompleted = target.task.isCompleted,
-                                    completedAt = target.task.completedAt,
-                                    createdAt = target.task.createdAt,
-                                )
-                                TaskReminderScheduler.scheduleForTask(
-                                    context = appContext,
-                                    task = target.task.copy(
+                            }
+                            AssistantActionType.COMPLETE -> {
+                                val target = resolveTaskById(action.targetTaskId, displayTasks, allTasks)
+                                if (target != null && !target.task.isCompleted) {
+                                    repository.toggleTaskCompleted(target.task)
+                                    TaskReminderScheduler.cancelForTask(appContext, target.task.id)
+                                    executedSummaries.add("Ditandai selesai: ${target.task.title}")
+                                }
+                            }
+                            AssistantActionType.UNCOMPLETE -> {
+                                val target = resolveTaskById(action.targetTaskId, displayTasks, allTasks)
+                                if (target != null && target.task.isCompleted) {
+                                    repository.toggleTaskCompleted(target.task)
+                                    TaskReminderScheduler.scheduleForTask(appContext, target.task.copy(isCompleted = false), target.members.size)
+                                    executedSummaries.add("Dibuka kembali: ${target.task.title}")
+                                }
+                            }
+                            AssistantActionType.UPDATE -> {
+                                val target = resolveTaskById(action.targetTaskId, displayTasks, allTasks)
+                                if (target != null) {
+                                    val (dlMillis, hasTime) = if (action.deadlineIso != null) {
+                                        TaskAssistantEngine.parseDeadlineIso(action.deadlineIso)
+                                    } else {
+                                        target.task.deadlineEpochMillis to target.task.hasDeadlineTime
+                                    }
+                                    val nextTitle = action.title.ifBlank { target.task.title }
+                                    val nextNote = action.note.ifBlank { target.task.note }
+                                    val nextGroup = if (action.members.isNotEmpty()) true else (action.isGroup ?: target.task.isGroup)
+                                    val nextMembers = if (nextGroup) {
+                                        action.members.ifEmpty { target.orderedMemberNames() }
+                                    } else emptyList()
+                                    val nextSubjectId = action.subjectName?.let { raw ->
+                                        subjects.value.firstOrNull {
+                                            it.name.equals(raw, ignoreCase = true) ||
+                                                it.name.contains(raw, ignoreCase = true) ||
+                                                raw.contains(it.name, ignoreCase = true)
+                                        }?.id
+                                    } ?: target.task.subjectId
+                                    repository.saveTask(
+                                        id = target.task.id,
                                         title = nextTitle,
+                                        note = nextNote,
                                         deadlineEpochMillis = dlMillis,
                                         hasDeadlineTime = hasTime,
                                         isGroup = nextGroup,
-                                    ),
-                                    memberCount = nextMembers.size,
-                                )
-                                executedSummaries.add("Diperbarui: $nextTitle")
+                                        memberNames = nextMembers,
+                                        subjectId = nextSubjectId,
+                                        photoPath = target.task.photoPath,
+                                        isCompleted = target.task.isCompleted,
+                                        completedAt = target.task.completedAt,
+                                        createdAt = target.task.createdAt,
+                                    )
+                                    TaskReminderScheduler.scheduleForTask(
+                                        context = appContext,
+                                        task = target.task.copy(
+                                            title = nextTitle,
+                                            deadlineEpochMillis = dlMillis,
+                                            hasDeadlineTime = hasTime,
+                                            isGroup = nextGroup,
+                                            subjectId = nextSubjectId,
+                                        ),
+                                        memberCount = nextMembers.size,
+                                    )
+                                    executedSummaries.add("Diperbarui: $nextTitle")
+                                }
                             }
-                        }
-                        AssistantActionType.DELETE -> {
-                            val target = currentTasks.firstOrNull { it.task.id == action.targetTaskId }
-                            if (target != null) {
-                                TaskReminderScheduler.cancelForTask(appContext, target.task.id)
-                                repository.deleteTask(target.task.id)
-                                executedSummaries.add("Dihapus: ${target.task.title}")
+                            AssistantActionType.DELETE -> {
+                                val target = resolveTaskById(action.targetTaskId, displayTasks, allTasks)
+                                if (target != null) {
+                                    TaskReminderScheduler.cancelForTask(appContext, target.task.id)
+                                    repository.deleteTask(target.task.id)
+                                    TaskPhotoMemoryCache.evictByPath(target.task.photoPath)
+                                    TaskPhotoStorage.deleteIfInternal(appContext, target.task.photoPath)
+                                    executedSummaries.add("Dihapus: ${target.task.title}")
+                                }
                             }
+                            AssistantActionType.CREATE_QUIZ -> {
+                                val refNum = TASK_NUMBER_REF_REGEX.find(effectivePrompt)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                                val quizTask = resolveTaskById(action.targetTaskId, displayTasks, allTasks)
+                                    ?: refNum?.takeIf { it >= 1 }?.let { num ->
+                                        displayTasks.getOrNull(num - 1) ?: allTasks.getOrNull(num - 1)
+                                    }
+                                val subjName = quizTask?.task?.subjectId?.let { subjectsById[it] } ?: action.subjectName
+                                val topicPrompt = listOf(action.title, action.note)
+                                    .filter { it.isNotBlank() }
+                                    .distinct()
+                                    .joinToString(" — ")
+                                val bitmap = TaskPhotoStorage.decodeBitmap(quizTask?.task?.photoPath, maxDimension = 1280)
+                                val quiz = try {
+                                    assistantEngine.generateQuizFromTask(
+                                        topicPrompt = topicPrompt,
+                                        taskContext = quizTask,
+                                        subjectName = subjName,
+                                        photoBitmap = bitmap,
+                                        questionCount = action.questionCount,
+                                    )
+                                } finally {
+                                    bitmap?.recycle()
+                                }
+                                _quizAttempts.value = _quizAttempts.value + (quiz.id to QuizAttemptState())
+                                createdQuiz = quiz
+                                quizTaskTitle = quizTask?.task?.title
+                                _activeQuizId.value = quiz.id
+                            }
+                            AssistantActionType.NONE -> Unit
                         }
-                        AssistantActionType.NONE -> Unit
                     }
-                }
 
-                _chatMessages.value = _chatMessages.value + AssistantChatMessage(
-                    isUser = false,
-                    text = result.reply,
-                    actionSummaries = executedSummaries,
-                )
+                    _chatMessages.value = _chatMessages.value + AssistantChatMessage(
+                        isUser = false,
+                        text = result.reply.ifBlank {
+                            if (createdQuiz != null) {
+                                "Latihan soal siap dikerjakan! Ketuk kartu di bawah untuk menjawab dan melihat evaluasi tiap soal."
+                            } else {
+                                "Baik, sudah saya proses."
+                            }
+                        },
+                        actionSummaries = executedSummaries,
+                        taskTitleBadge = quizTaskTitle,
+                        quiz = createdQuiz,
+                    )
+                }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Assistant request timed out", e)
                 _chatMessages.value = _chatMessages.value + AssistantChatMessage(
@@ -655,6 +1018,16 @@ class JejakViewModel(
             repository.deleteJournal(entryId)
             onDeleted()
         }
+    }
+
+    private fun resolveTaskById(
+        targetTaskId: Long,
+        displayTasks: List<TaskWithMembers>,
+        allTasks: List<TaskWithMembers>,
+    ): TaskWithMembers? {
+        if (targetTaskId <= 0L) return null
+        return displayTasks.firstOrNull { it.task.id == targetTaskId }
+            ?: allTasks.firstOrNull { it.task.id == targetTaskId }
     }
 
     private fun calculateStreakForHabit(
