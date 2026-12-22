@@ -78,7 +78,7 @@ class FocusShieldActivity : ComponentActivity() {
             }
 
             val totalSec = remainingMs / 1000L
-            val timerText = String.format("%02d:%02d", totalSec / 60L, totalSec % 60L)
+            val timerText = String.format(java.util.Locale.US, "%02d:%02d", totalSec / 60L, totalSec % 60L)
 
             JejakTheme(darkTheme = isDark) {
                 EditorialBackdrop {

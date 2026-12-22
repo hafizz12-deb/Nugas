@@ -165,7 +165,7 @@ class FocusMonitorService : Service() {
         val totalSec = (remainingMillis.coerceAtLeast(0L) / 1000L)
         val mins = totalSec / 60L
         val secs = totalSec % 60L
-        val formattedTime = String.format("%02d:%02d", mins, secs)
+        val formattedTime = String.format(java.util.Locale.US, "%02d:%02d", mins, secs)
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)

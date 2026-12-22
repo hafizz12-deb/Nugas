@@ -126,12 +126,15 @@ fun FocusScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(config.isActive, config.endEpochMillis) {
+    LaunchedEffect(config.isActive, config.endEpochMillis, config.durationMinutes) {
         if (config.isActive) {
             while (true) {
                 val left = (config.endEpochMillis - System.currentTimeMillis()).coerceAtLeast(0L)
                 remainingMs = left
-                if (left <= 0L) break
+                if (left <= 0L) {
+                    onStopFocus()
+                    break
+                }
                 delay(1_000L)
             }
         } else {
@@ -154,7 +157,7 @@ fun FocusScreen(
         (remainingMs.toFloat() / totalDurationMs).coerceIn(0f, 1f)
     } else 1f
     val displaySec = (remainingMs.coerceAtLeast(0L) / 1000L)
-    val timerText = String.format("%02d:%02d", displaySec / 60L, displaySec % 60L)
+    val timerText = String.format(java.util.Locale.US, "%02d:%02d", displaySec / 60L, displaySec % 60L)
 
     val trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
     val arcColor = if (config.isActive) MaterialTheme.colorScheme.primary else ext.brass

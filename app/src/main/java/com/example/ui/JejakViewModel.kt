@@ -496,12 +496,13 @@ class JejakViewModel(
                         AssistantActionType.CREATE -> {
                             if (action.title.isNotBlank()) {
                                 val (dlMillis, hasTime) = TaskAssistantEngine.parseDeadlineIso(action.deadlineIso)
+                                val createIsGroup = action.isGroup ?: action.members.isNotEmpty()
                                 val savedId = repository.saveTask(
                                     title = action.title,
                                     note = action.note,
                                     deadlineEpochMillis = dlMillis,
                                     hasDeadlineTime = hasTime,
-                                    isGroup = action.isGroup,
+                                    isGroup = createIsGroup,
                                     memberNames = action.members,
                                 )
                                 if (savedId != 0L) {
@@ -513,12 +514,12 @@ class JejakViewModel(
                                             note = action.note,
                                             deadlineEpochMillis = dlMillis,
                                             hasDeadlineTime = hasTime,
-                                            isGroup = action.isGroup,
+                                            isGroup = createIsGroup,
                                         ),
                                         memberCount = action.members.size,
                                     )
                                     val dlLabel = dlMillis?.let { " · ${DateUtils.fullDateTimeLabel(it, hasTime)}" }.orEmpty()
-                                    val groupLabel = if (action.isGroup) {
+                                    val groupLabel = if (createIsGroup) {
                                         if (action.members.isNotEmpty()) " · Kelompok (${action.members.joinToString(", ")})"
                                         else " · Kelompok"
                                     } else " · Individu"
@@ -552,7 +553,11 @@ class JejakViewModel(
                                 }
                                 val nextTitle = action.title.ifBlank { target.task.title }
                                 val nextNote = action.note.ifBlank { target.task.note }
-                                val nextGroup = if (action.members.isNotEmpty()) true else action.isGroup
+                                val nextGroup = when {
+                                    action.members.isNotEmpty() -> true
+                                    action.isGroup != null -> action.isGroup
+                                    else -> target.task.isGroup
+                                }
                                 val nextMembers = if (nextGroup) {
                                     action.members.ifEmpty { target.orderedMemberNames() }
                                 } else emptyList()

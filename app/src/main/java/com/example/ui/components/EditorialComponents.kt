@@ -431,12 +431,23 @@ fun HeatmapCanvas12Weeks(
                 detectTapGestures { offset ->
                     val cols = weeks.size
                     if (cols == 0) return@detectTapGestures
+                    val rows = 7
                     val gapPx = gapDp.toPx()
                     val cellW = (size.width - gapPx * (cols - 1)) / cols
-                    val cellH = (size.height - gapPx * 6) / 7f
-                    val col = ((offset.x) / (cellW + gapPx)).toInt().coerceIn(0, cols - 1)
-                    val row = ((offset.y) / (cellH + gapPx)).toInt().coerceIn(0, 6)
-                    weeks.getOrNull(col)?.getOrNull(row)?.let(onDayTap)
+                    val cellH = (size.height - gapPx * (rows - 1)) / rows
+                    val side = minOf(cellW, cellH)
+                    val totalGridWidth = side * cols + gapPx * (cols - 1)
+                    val totalGridHeight = side * rows + gapPx * (rows - 1)
+                    val startX = (size.width - totalGridWidth) / 2f
+                    val relX = offset.x - startX
+                    val relY = offset.y
+                    if (relX < 0f || relX > totalGridWidth || relY < 0f || relY > totalGridHeight) {
+                        return@detectTapGestures
+                    }
+                    val step = side + gapPx
+                    val col = (relX / step).toInt().coerceIn(0, cols - 1)
+                    val row = (relY / step).toInt().coerceIn(0, rows - 1)
+                    weeks.getOrNull(col)?.getOrNull(row)?.takeIf { !it.isFuture }?.let(onDayTap)
                 }
             }
             .semantics { contentDescription = "Peta panas konsistensi kebiasaan dua belas minggu" },

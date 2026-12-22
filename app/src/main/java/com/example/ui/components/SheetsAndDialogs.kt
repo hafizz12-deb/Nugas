@@ -337,6 +337,7 @@ fun SettingsSheet(
 ) {
     val ext = JejakThemeTokens.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var habitPendingDelete by remember { mutableStateOf<HabitEntity?>(null) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -521,7 +522,7 @@ fun SettingsSheet(
                                 modifier = Modifier.size(20.dp),
                             )
                         }
-                        IconButton(onClick = { onDeleteHabit(habit.id) }) {
+                        IconButton(onClick = { habitPendingDelete = habit }) {
                             Icon(
                                 imageVector = Icons.Outlined.DeleteOutline,
                                 contentDescription = "Hapus kebiasaan",
@@ -536,6 +537,19 @@ fun SettingsSheet(
 
             Spacer(modifier = Modifier.height(24.dp))
         }
+    }
+
+    habitPendingDelete?.let { habit ->
+        EditorialConfirmDialog(
+            title = "Hapus kebiasaan?",
+            message = "\"${habit.title}\" akan dihapus permanen dari daftar lokal Anda.",
+            confirmLabel = "Hapus",
+            onConfirm = {
+                habitPendingDelete = null
+                onDeleteHabit(habit.id)
+            },
+            onDismiss = { habitPendingDelete = null },
+        )
     }
 }
 
