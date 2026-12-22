@@ -135,7 +135,7 @@ object TaskReminderScheduler {
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Pengingat Jejak aktif")
+            .setContentTitle("Pengingat Nugas aktif")
             .setContentText("Notifikasi tugas akan muncul 24 jam, 1 jam, dan 15 menit sebelum tenggat.")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)

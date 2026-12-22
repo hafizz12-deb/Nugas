@@ -146,7 +146,7 @@ class TaskAssistantEngine {
     private val systemInstruction: Content = content {
         text(
             """
-            Kamu adalah Asisten Tugas & Belajar di aplikasi Jejak (Bahasa Indonesia).
+            Kamu adalah Asisten Tugas & Belajar di aplikasi Nugas (Bahasa Indonesia).
             Tugasmu adalah membantu pengguna mengelola daftar tugas lokal DAN membuat latihan soal/kuis otomatis dari pesan teks singkat.
             Aturan penting:
             1. Selalu jawab dalam Bahasa Indonesia yang ramah, ringkas, dan natural.
@@ -192,7 +192,7 @@ class TaskAssistantEngine {
     private val solverSystemInstruction: Content = content {
         text(
             """
-            Kamu adalah tutor belajar pribadi yang sabar, teliti, dan suportif di aplikasi Jejak (Bahasa Indonesia).
+            Kamu adalah tutor belajar pribadi yang sabar, teliti, dan suportif di aplikasi Nugas (Bahasa Indonesia).
             Tugasmu adalah membantu pelajar memahami dan menyelesaikan tugas atau soal dari foto/catatan yang dilampirkan.
             Aturan penting:
             1. Selalu jawab dalam Bahasa Indonesia yang jelas, terstruktur, dan mudah diikuti.
@@ -249,7 +249,7 @@ class TaskAssistantEngine {
     private val quizSystemInstruction: Content = content {
         text(
             """
-            Kamu adalah pembuat kuis latihan sekolah di aplikasi Jejak (Bahasa Indonesia).
+            Kamu adalah pembuat kuis latihan sekolah di aplikasi Nugas (Bahasa Indonesia).
             Tugasmu adalah membuat kuis pilihan ganda berkualitas tinggi dari konteks tugas, topik yang diketik pengguna, dan/atau foto soal/catatan yang dilampirkan.
             Aturan penting:
             1. Seluruh teks wajib dalam Bahasa Indonesia yang jelas, ramah pelajar, dan akurat.

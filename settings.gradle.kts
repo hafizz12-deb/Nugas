@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Jejak"
+rootProject.name = "Nugas"
 
 include(":app")

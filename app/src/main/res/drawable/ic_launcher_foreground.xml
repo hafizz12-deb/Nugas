@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/jejak_icon_fg_1797950966695"
+        android:drawable="@drawable/nugas_icon_fg_1797957814802"
         android:gravity="center" />
 </layer-list>

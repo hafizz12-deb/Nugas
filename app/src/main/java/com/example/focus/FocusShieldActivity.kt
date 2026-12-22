@@ -60,7 +60,7 @@ class FocusShieldActivity : ComponentActivity() {
         val focusPrefs = FocusPreferences(applicationContext)
 
         setContent {
-            val isDark by themePrefs.isDarkMode.collectAsStateWithLifecycle(initialValue = true)
+            val isDark by themePrefs.isDarkMode.collectAsStateWithLifecycle(initialValue = false)
             val scope = rememberCoroutineScope()
             var remainingMs by remember { mutableLongStateOf((endEpoch - System.currentTimeMillis()).coerceAtLeast(0L)) }
 
@@ -146,7 +146,7 @@ class FocusShieldActivity : ComponentActivity() {
                                 .fillMaxWidth()
                                 .height(50.dp),
                         ) {
-                            Text("Kembali ke Jejak", style = MaterialTheme.typography.labelLarge)
+                            Text("Kembali ke Nugas", style = MaterialTheme.typography.labelLarge)
                         }
                         Spacer(modifier = Modifier.height(10.dp))
                         OutlinedButton(

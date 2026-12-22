@@ -1,23 +1,28 @@
-# Jejak (Nugas)
+# Nugas
 
-Aplikasi Android lokal untuk mencatat **tugas ber-deadline**, melacak **kebiasaan harian**, **mode fokus belajar**, dan **jurnal refleksi** bernuansa editorial minimal hangat.
+Aplikasi Android lokal bernuansa editorial minimal hangat dengan **tema cerah bawaan** (dilengkapi pilihan mode gelap) untuk melacak **kebiasaan harian**, mengelola **tugas ber-deadline**, menjalankan **mode fokus belajar**, menulis **jurnal refleksi**, dan belajar bersama **Asisten AI**.
 
 ## Fitur Utama
 
-- **Hari Ini** — Checklist kebiasaan harian, pemilih suasana hati (*mood*), strip 7 hari terakhir, dan sorotan tugas mendesak.
-- **Tugas** — Manajemen tugas individu & kelompok (lengkap dengan daftar anggota), filter cepat, pengingat tenggat otomatis (24 jam, 1 jam, dan 15 menit sebelumnya), serta **Asisten Tugas AI** berbasis Firebase AI Logic (Gemini).
-- **Fokus** — Timer belajar (25/45/60/90 menit) dengan layanan pemantau dan layar jeda untuk aplikasi pengganggu yang dipilih sendiri.
-- **Jurnal** — Editor refleksi bebas distraksi dengan pemantik tulisan, pencarian, filter *mood*, dan penghitung kata.
-- **Ritme** — Ringkasan konsistensi 30 hari, rangkaian terbaik, peta panas 12 minggu yang interaktif, dan rincian per kebiasaan.
+- **Hari Ini** — Checklist kebiasaan harian, pemilih suasana hati (*mood*), strip 7 hari terakhir, sorotan tugas mendesak, dan akses cepat ke **Jurnal** refleksi harian.
+- **Tugas** — Manajemen tugas individu maupun kelompok (dengan daftar nama anggota), pengelompokan & filter **mata pelajaran SMA berwarna** (15 bawaan + bisa tambah sendiri), **lampiran foto tugas opsional** (galeri atau kamera tanpa izin penyimpanan luas), tampilan detail tugas dengan zoom foto, serta pengingat tenggat otomatis.
+- **Fokus** — Timer belajar dengan layanan pemantau dan layar jeda untuk memblokir sementara aplikasi pengganggu yang dipilih sendiri.
+- **Asisten AI** — Didukung Firebase AI Logic (Gemini) untuk:
+  - Mengelola tugas otomatis lewat chat singkat (tambah, ubah, selesaikan, hapus).
+  - Membahas dan membantu menyelesaikan tugas dari **foto soal/catatan** secara bertahap.
+  - Membuat **Latihan soal** (kuis pilihan ganda interaktif dengan skor & evaluasi singkat per soal), termasuk membaca nomor urut tugas (mis. *"buat kuis berdasarkan tugas 03"*).
+- **Ritme** — Ringkasan konsistensi 30 hari, rangkaian terbaik, peta panas 12 minggu, dan rincian per kebiasaan.
 
-## Privasi & Penyimpanan
+## Performa & Privasi
 
-Semua data kebiasaan, tugas, dan jurnal tersimpan lokal di perangkat menggunakan **Room** dan **DataStore Preferences** tanpa perlu login. Hanya pesan yang dikirim ke **Asisten Tugas AI** yang diproses melalui Firebase AI Logic.
+- Seluruh data kebiasaan, tugas, mata pelajaran, foto tugas, dan jurnal tersimpan **lokal di perangkat** (Room & DataStore Preferences) tanpa login.
+- Hanya pesan, konteks tugas, dan foto yang dikirim pengguna ke **Asisten AI** yang diproses melalui Firebase AI Logic.
+- Dioptimalkan agar tetap ringan dan mulus di perangkat *entry-level* (cache gradien latar & thumbnail foto di memori, perhitungan data di *background thread*, dan pengguliran chat yang halus).
 
 ## Teknologi
 
 - Kotlin & Jetpack Compose (Material 3)
-- Room Database & DataStore Preferences
+- Room Database (v3) & DataStore Preferences
 - Navigation Compose & Lifecycle ViewModel
 - Firebase AI Logic & App Check
 - Unit Test dengan JUnit 4 & Robolectric
@@ -28,6 +33,10 @@ Semua data kebiasaan, tugas, dan jurnal tersimpan lokal di perangkat menggunakan
 2. Buka proyek di Android Studio atau jalankan melalui Gradle:
 
 ```bash
-./gradlew testDebugUnitTest
-./gradlew assembleDebug
+gradle :app:testDebugUnitTest
+gradle :app:assembleDebug
 ```
+
+## Build APK Otomatis (GitHub Actions)
+
+Repositori ini menyertakan workflow `.github/workflows/build-apk.yml` yang otomatis membangun `app-debug.apk` pada setiap push ke branch `main` (maupun secara manual lewat `workflow_dispatch`), menyimpannya sebagai artifact cadangan `app-debug-apk`, dan menerbitkannya ke **GitHub Releases** dengan nama aset `app-debug.apk`.
