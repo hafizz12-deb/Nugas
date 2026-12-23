@@ -39,11 +39,15 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Quiz
 import androidx.compose.material.icons.outlined.TaskAlt
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -51,9 +55,12 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -65,6 +72,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,9 +81,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -95,6 +105,7 @@ import com.example.ui.components.TaskPhotoLightboxDialog
 import com.example.ui.theme.JejakThemeTokens
 import com.example.util.TaskPhotoStorage
 import kotlinx.coroutines.launch
+import java.io.File
 
 data class AssistantChatMessage(
     val id: Long = System.nanoTime(),
@@ -105,6 +116,7 @@ data class AssistantChatMessage(
     val taskTitleBadge: String? = null,
     val quiz: TaskQuiz? = null,
     val isError: Boolean = false,
+    val debugTokenToCopy: String? = null,
 )
 
 private val quickSuggestions = listOf(
@@ -147,8 +159,11 @@ fun AssistantScreen(
     val activeTasks = remember(allTasks) { allTasks.filter { !it.task.isCompleted } }
 
     var input by remember { mutableStateOf(TextFieldValue("")) }
-    var pendingPhotoPath by remember { mutableStateOf<String?>(null) }
+    var pendingPhotoPath by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCameraPath by rememberSaveable { mutableStateOf<String?>(null) }
     var isPickingPhoto by remember { mutableStateOf(false) }
+    var photoPickerError by remember { mutableStateOf<String?>(null) }
+    var showPhotoSourceMenu by remember { mutableStateOf(false) }
     var lightboxPhoto by remember { mutableStateOf<Pair<String, String>?>(null) }
     var showTaskPicker by remember { mutableStateOf(false) }
     var showQuizBuilder by remember { mutableStateOf(false) }
@@ -160,6 +175,7 @@ fun AssistantScreen(
     ) { uri: Uri? ->
         if (uri != null) {
             isPickingPhoto = true
+            photoPickerError = null
             scope.launch {
                 val saved = TaskPhotoStorage.saveFromUri(context, uri)
                 if (saved != null) {
@@ -168,9 +184,38 @@ fun AssistantScreen(
                     if (prev != null && prev != attachedTask?.task?.photoPath) {
                         TaskPhotoStorage.deleteIfInternal(context, prev)
                     }
+                } else {
+                    photoPickerError = "Gagal membaca gambar dari galeri. Coba pilih foto lain (maks. 20 MB)."
                 }
                 isPickingPhoto = false
             }
+        }
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+    ) { success: Boolean ->
+        val path = pendingCameraPath
+        pendingCameraPath = null
+        val file = path?.let { File(it) }
+        if (success && file != null && file.exists()) {
+            isPickingPhoto = true
+            photoPickerError = null
+            scope.launch {
+                val saved = TaskPhotoStorage.saveFromCameraFile(context, file)
+                if (saved != null) {
+                    val prev = pendingPhotoPath
+                    pendingPhotoPath = saved
+                    if (prev != null && prev != attachedTask?.task?.photoPath) {
+                        TaskPhotoStorage.deleteIfInternal(context, prev)
+                    }
+                } else {
+                    photoPickerError = "Gagal memproses foto kamera. Silakan coba ulang."
+                }
+                isPickingPhoto = false
+            }
+        } else {
+            runCatching { file?.delete() }
         }
     }
 
@@ -185,10 +230,11 @@ fun AssistantScreen(
 
     fun send(overrideText: String? = null) {
         val text = (overrideText ?: input.text).trim()
-        if ((text.isEmpty() && effectivePhotoPath.isNullOrBlank()) || isLoading) return
+        if ((text.isEmpty() && effectivePhotoPath.isNullOrBlank()) || isLoading || isPickingPhoto) return
         val photoToSend = pendingPhotoPath
         if (overrideText == null) input = TextFieldValue("")
         pendingPhotoPath = null
+        photoPickerError = null
         onSendMessage(text, photoToSend)
     }
 
@@ -617,6 +663,41 @@ fun AssistantScreen(
             }
         }
 
+        if (photoPickerError != null) {
+            HairlineRule()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 680.dp)
+                    .align(Alignment.CenterHorizontally)
+                    .background(ext.dangerContainer)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ErrorOutline,
+                    contentDescription = null,
+                    tint = ext.danger,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = photoPickerError.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = { photoPickerError = null }) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Tutup peringatan foto",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+
         HairlineRule()
         Row(
             modifier = Modifier
@@ -627,26 +708,64 @@ fun AssistantScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            IconButton(
-                onClick = {
-                    photoPickerLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+            Box {
+                IconButton(
+                    onClick = { showPhotoSourceMenu = true },
+                    enabled = !isLoading && !isPickingPhoto,
+                    modifier = Modifier.testTag("assistant_attach_photo_button"),
+                ) {
+                    if (isPickingPhoto) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(20.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.AddPhotoAlternate,
+                            contentDescription = "Lampirkan foto soal",
+                            tint = if (pendingPhotoPath != null) ext.brass else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                DropdownMenu(
+                    expanded = showPhotoSourceMenu,
+                    onDismissRequest = { showPhotoSourceMenu = false },
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Pilih dari galeri") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.PhotoLibrary,
+                                contentDescription = null,
+                            )
+                        },
+                        onClick = {
+                            showPhotoSourceMenu = false
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
                     )
-                },
-                enabled = !isLoading && !isPickingPhoto,
-                modifier = Modifier.testTag("assistant_attach_photo_button"),
-            ) {
-                if (isPickingPhoto) {
-                    CircularProgressIndicator(
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(20.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Outlined.AddPhotoAlternate,
-                        contentDescription = "Lampirkan foto soal",
-                        tint = if (pendingPhotoPath != null) ext.brass else MaterialTheme.colorScheme.onSurfaceVariant,
+                    DropdownMenuItem(
+                        text = { Text("Ambil foto kamera") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.PhotoCamera,
+                                contentDescription = null,
+                            )
+                        },
+                        onClick = {
+                            showPhotoSourceMenu = false
+                            runCatching {
+                                val (file, uri) = TaskPhotoStorage.createCameraCaptureUri(context)
+                                pendingCameraPath = file.absolutePath
+                                cameraLauncher.launch(uri)
+                            }.onFailure {
+                                photoPickerError = "Kamera tidak tersedia di perangkat ini."
+                            }
+                        },
                     )
                 }
             }
@@ -963,6 +1082,49 @@ private fun ChatBubble(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onBackground,
             )
+
+            if (!msg.debugTokenToCopy.isNullOrBlank()) {
+                val clipboardManager = LocalClipboardManager.current
+                var tokenCopied by remember(msg.id) { mutableStateOf(false) }
+                Spacer(modifier = Modifier.height(10.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .border(1.dp, ext.danger.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = msg.debugTokenToCopy,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            clipboardManager.setText(AnnotatedString(msg.debugTokenToCopy))
+                            tokenCopied = true
+                        },
+                        shape = RoundedCornerShape(9.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("copy_appcheck_token_button"),
+                    ) {
+                        Icon(
+                            imageVector = if (tokenCopied) Icons.Rounded.Check else Icons.Outlined.ContentCopy,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (tokenCopied) "Token tersalin" else "Salin token debug",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
+            }
 
             if (msg.quiz != null) {
                 Spacer(modifier = Modifier.height(12.dp))

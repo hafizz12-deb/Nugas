@@ -8,6 +8,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
+import java.util.UUID
 
 private const val TAG = "AppCheckInit"
 
@@ -56,6 +57,24 @@ fun ensureFirebaseInitialized(context: Context): Boolean {
     }
 }
 
+/**
+ * Returns the persisted App Check debug secret in debug builds so users testing
+ * GitHub Actions debug APKs on personal phones can copy & register it in Firebase Console.
+ */
+fun getDebugAppCheckToken(context: Context): String? {
+    if (!BuildConfig.DEBUG) return null
+    val appContext = context.applicationContext ?: context
+    return runCatching {
+        if (!ensureFirebaseInitialized(appContext)) return null
+        val persistenceKey = FirebaseApp.getInstance().persistenceKey
+        val prefs = appContext.getSharedPreferences(
+            "$DEBUG_STORE_PREFIX$persistenceKey",
+            Context.MODE_PRIVATE,
+        )
+        prefs.getString(DEBUG_SECRET_KEY, null)?.takeIf { it.isNotBlank() }
+    }.getOrNull()
+}
+
 fun configureAppCheck(context: Context, intent: Intent?) {
     val appContext = context.applicationContext ?: context
     try {
@@ -64,21 +83,26 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         }
 
         if (BuildConfig.DEBUG) {
+            val persistenceKey = FirebaseApp.getInstance().persistenceKey
+            val prefs = appContext.getSharedPreferences(
+                "$DEBUG_STORE_PREFIX$persistenceKey",
+                Context.MODE_PRIVATE,
+            )
             val debugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)
 
             if (!debugToken.isNullOrEmpty()) {
-                val persistenceKey = FirebaseApp.getInstance().persistenceKey
-                val prefs = appContext.getSharedPreferences(
-                    "$DEBUG_STORE_PREFIX$persistenceKey",
-                    Context.MODE_PRIVATE,
-                )
                 // Synchronous commit() ensures the debug secret is persisted before provider init.
                 prefs.edit()
                     .putString(DEBUG_SECRET_KEY, debugToken)
                     .commit()
-                Log.d(TAG, "App Check debug secret configured successfully.")
-            } else {
-                Log.w(TAG, "No debug token found in Intent extra.")
+                Log.d(TAG, "App Check debug secret configured from launch Intent.")
+            } else if (prefs.getString(DEBUG_SECRET_KEY, null).isNullOrBlank()) {
+                // Pre-generate and persist a UUID so the app can display it for copying on 403.
+                val generated = UUID.randomUUID().toString()
+                prefs.edit()
+                    .putString(DEBUG_SECRET_KEY, generated)
+                    .commit()
+                Log.w(TAG, "No debug token in Intent extra; generated local debug secret.")
             }
 
             FirebaseAppCheck.getInstance().installAppCheckProviderFactory(

@@ -4,11 +4,13 @@ import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.ai.AssistantActionType
 import com.example.ai.ScheduleAssistantContext
 import com.example.ai.TaskAssistantEngine
 import com.example.ai.TaskQuiz
 import com.example.ai.ensureFirebaseInitialized
+import com.example.ai.getDebugAppCheckToken
 import com.example.ai.lastFirebaseInitError
 import com.example.data.JejakRepository
 import com.example.data.ThemePreferences
@@ -594,10 +596,12 @@ class JejakViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Quiz generation failed", e)
+                val (errText, debugToken) = formatAiError(e, "Gagal membuat kuis. Silakan coba lagi.")
                 _chatMessages.value = _chatMessages.value + AssistantChatMessage(
                     isUser = false,
-                    text = formatAiError(e, "Gagal membuat kuis. Silakan coba lagi."),
+                    text = errText,
                     isError = true,
+                    debugTokenToCopy = debugToken,
                 )
             } finally {
                 _isAssistantLoading.value = false
@@ -662,23 +666,24 @@ class JejakViewModel(
                     todayKey = DateUtils.todayKey(),
                 )
 
-                val isDirectQuizRequest = linkedTask != null && QUIZ_INTENT_REGEX.containsMatchIn(effectivePrompt)
+                val isDirectQuizRequest = (linkedTask != null || effectivePhotoPath != null) &&
+                    QUIZ_INTENT_REGEX.containsMatchIn(effectivePrompt)
                 val isScheduleFromPhotoRequest = linkedTask == null && effectivePhotoPath != null &&
                     SCHEDULE_PHOTO_EDIT_REGEX.containsMatchIn(effectivePrompt)
                 if (isDirectQuizRequest) {
                     val refNum = TASK_NUMBER_REF_REGEX.find(effectivePrompt)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                    val quizTask = if (refNum != null && refNum >= 1) {
+                    val quizTask = if (linkedTask != null && refNum != null && refNum >= 1) {
                         displayTasks.getOrNull(refNum - 1) ?: allTasks.getOrNull(refNum - 1) ?: linkedTask
                     } else {
                         linkedTask
                     }
                     val requestedCount = QUIZ_COUNT_REGEX.find(effectivePrompt)
                         ?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceIn(3, 8) ?: 5
-                    val subjectName = quizTask.task.subjectId?.let { subjectsById[it] }
-                    val photoToRead = if (quizTask.task.id == linkedTask.task.id) {
+                    val subjectName = quizTask?.task?.subjectId?.let { subjectsById[it] }
+                    val photoToRead = if (quizTask != null && linkedTask != null && quizTask.task.id == linkedTask.task.id) {
                         effectivePhotoPath
                     } else {
-                        quizTask.task.photoPath
+                        effectivePhotoPath ?: quizTask?.task?.photoPath
                     }
                     val bitmap = TaskPhotoStorage.decodeBitmap(photoToRead, maxDimension = 1280)
                     val quiz = try {
@@ -695,8 +700,12 @@ class JejakViewModel(
                     _quizAttempts.value = _quizAttempts.value + (quiz.id to QuizAttemptState())
                     _chatMessages.value = _chatMessages.value + AssistantChatMessage(
                         isUser = false,
-                        text = "Latihan soal dari tugas \"${quizTask.task.title}\" siap dikerjakan! Ketuk kartu di bawah untuk mulai menjawab dan melihat evaluasi tiap soal.",
-                        taskTitleBadge = quizTask.task.title,
+                        text = if (quizTask != null) {
+                            "Latihan soal dari tugas \"${quizTask.task.title}\" siap dikerjakan! Ketuk kartu di bawah untuk mulai menjawab dan melihat evaluasi tiap soal."
+                        } else {
+                            "Latihan soal siap dikerjakan! Ketuk kartu di bawah untuk mulai menjawab dan melihat evaluasi tiap soal."
+                        },
+                        taskTitleBadge = quizTask?.task?.title,
                         quiz = quiz,
                     )
                     _activeQuizId.value = quiz.id
@@ -1127,10 +1136,12 @@ class JejakViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Assistant request failed", e)
+                val (errText, debugToken) = formatAiError(e, "Gagal menghubungi asisten AI.")
                 _chatMessages.value = _chatMessages.value + AssistantChatMessage(
                     isUser = false,
-                    text = formatAiError(e, "Gagal menghubungi asisten AI."),
+                    text = errText,
                     isError = true,
+                    debugTokenToCopy = debugToken,
                 )
             } finally {
                 _isAssistantLoading.value = false
@@ -1138,16 +1149,24 @@ class JejakViewModel(
         }
     }
 
-    private fun formatAiError(e: Exception, fallback: String): String {
+    private fun formatAiError(e: Exception, fallback: String): Pair<String, String?> {
         val raw = e.localizedMessage?.trim().orEmpty()
         val lower = raw.lowercase()
+        val isAppCheckError = "app check" in lower || "attestation" in lower || ("403" in lower && "firebase" in lower)
         return when {
-            "app check" in lower || "attestation" in lower || ("403" in lower && "firebase" in lower) ->
-                "Verifikasi Firebase App Check ditolak (403). Pada APK debug dari GitHub Actions, daftarkan token debug App Check di Firebase Console atau uji fitur AI lewat preview AI Studio. ($raw)"
+            isAppCheckError -> {
+                val token = if (BuildConfig.DEBUG) getDebugAppCheckToken(appContext) else null
+                val msg = if (!token.isNullOrBlank()) {
+                    "Verifikasi Firebase App Check ditolak (403). Salin token debug di bawah lalu daftarkan di Firebase Console (App Check → Apps → com.aistudio.jejak.krmvpt → Manage debug tokens), atau uji AI lewat pratinjau AI Studio."
+                } else {
+                    "Verifikasi Firebase App Check ditolak (403). Pada APK debug dari GitHub Actions, daftarkan token debug App Check di Firebase Console atau uji fitur AI lewat preview AI Studio. ($raw)"
+                }
+                msg to token
+            }
             "unable to resolve host" in lower || "failed to connect" in lower || "network" in lower ->
-                "Tidak ada koneksi internet atau server AI tidak terjangkau. Periksa jaringan lalu coba lagi."
-            raw.isNotEmpty() -> raw
-            else -> fallback
+                "Tidak ada koneksi internet atau server AI tidak terjangkau. Periksa jaringan lalu coba lagi." to null
+            raw.isNotEmpty() -> raw to null
+            else -> fallback to null
         }
     }
 

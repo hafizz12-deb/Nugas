@@ -3,9 +3,11 @@ package com.example.util
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
+import android.os.Build
 import android.util.Log
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +22,7 @@ private const val PHOTOS_DIR = "task_photos"
 private const val CAMERA_CACHE_DIR = "camera_captures"
 private const val MAX_STORED_DIMENSION = 1600
 private const val JPEG_QUALITY = 84
+private const val MAX_INPUT_BYTES = 20L * 1024L * 1024L
 
 object TaskPhotoStorage {
 
@@ -37,32 +40,80 @@ object TaskPhotoStorage {
         return file to uri
     }
 
-    /** Copies, rotates (EXIF), downscales, and compresses a picked photo URI into app-internal storage. */
+    /**
+     * Copies a picked photo URI to a temporary file using a single InputStream open
+     * (reliable across all OEM Photo Pickers), normalizes EXIF orientation, downscales,
+     * and compresses to JPEG in app-internal storage.
+     */
     suspend fun saveFromUri(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
+        val tempCopy = File(cameraCacheDir(context), "pick_${UUID.randomUUID()}.tmp")
         try {
+            val copiedBytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(tempCopy).use { output ->
+                    val buffer = ByteArray(16 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        total += read
+                        if (total > MAX_INPUT_BYTES) {
+                            Log.w(TAG, "Picked image exceeds 20MB limit")
+                            return@withContext null
+                        }
+                        output.write(buffer, 0, read)
+                    }
+                    total
+                }
+            } ?: return@withContext null
+
+            if (copiedBytes <= 0L || !tempCopy.exists()) return@withContext null
+
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, bounds)
-            } ?: return@withContext null
+            BitmapFactory.decodeFile(tempCopy.absolutePath, bounds)
 
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+            val decoded: Bitmap?
+            val needsManualExif: Boolean
+            if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                val sampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, MAX_STORED_DIMENSION)
+                val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                decoded = BitmapFactory.decodeFile(tempCopy.absolutePath, decodeOptions)
+                needsManualExif = true
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                // Fallback for HEIF/HEIC/AVIF or formats handled by ImageDecoder (already applies EXIF).
+                val source = ImageDecoder.createSource(tempCopy)
+                decoded = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val w = info.size.width
+                    val h = info.size.height
+                    val largest = max(w, h)
+                    if (largest > MAX_STORED_DIMENSION && largest > 0) {
+                        val scale = MAX_STORED_DIMENSION.toFloat() / largest.toFloat()
+                        decoder.setTargetSize(
+                            (w * scale).toInt().coerceAtLeast(1),
+                            (h * scale).toInt().coerceAtLeast(1),
+                        )
+                    }
+                }
+                needsManualExif = false
+            } else {
+                decoded = null
+                needsManualExif = false
+            }
 
-            val sampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, MAX_STORED_DIMENSION)
-            val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-            val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, decodeOptions)
-            } ?: return@withContext null
+            if (decoded == null) return@withContext null
 
-            val orientation = context.contentResolver.openInputStream(uri)?.use { stream ->
-                runCatching {
-                    ExifInterface(stream).getAttributeInt(
+            val oriented = if (needsManualExif) {
+                val orientation = runCatching {
+                    ExifInterface(tempCopy.absolutePath).getAttributeInt(
                         ExifInterface.TAG_ORIENTATION,
                         ExifInterface.ORIENTATION_NORMAL,
                     )
                 }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-            } ?: ExifInterface.ORIENTATION_NORMAL
+                applyExifOrientation(decoded, orientation)
+            } else {
+                decoded
+            }
 
-            val oriented = applyExifOrientation(decoded, orientation)
             val scaled = scaleDownIfNeeded(oriented, MAX_STORED_DIMENSION)
 
             val outFile = File(photosDir(context), "task_${UUID.randomUUID()}.jpg")
@@ -74,10 +125,12 @@ object TaskPhotoStorage {
             if (oriented !== decoded) oriented.recycle()
             decoded.recycle()
 
-            outFile.absolutePath
+            if (outFile.exists() && outFile.length() > 0L) outFile.absolutePath else null
         } catch (e: Exception) {
             Log.e(TAG, "Failed to persist task photo from URI", e)
             null
+        } finally {
+            runCatching { tempCopy.delete() }
         }
     }
 
