@@ -1,9 +1,21 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -51,6 +63,8 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -67,6 +81,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -74,6 +89,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -167,8 +183,199 @@ fun AssistantScreen(
     var lightboxPhoto by remember { mutableStateOf<Pair<String, String>?>(null) }
     var showTaskPicker by remember { mutableStateOf(false) }
     var showQuizBuilder by remember { mutableStateOf(false) }
+    var isListening by remember { mutableStateOf(false) }
+    var speechPrefix by remember { mutableStateOf("") }
+    var hadSpeechPartial by remember { mutableStateOf(false) }
+    val speechRecognizerHolder = remember { mutableStateOf<SpeechRecognizer?>(null) }
     val focusRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                speechRecognizerHolder.value?.cancel()
+                speechRecognizerHolder.value?.destroy()
+            }
+            speechRecognizerHolder.value = null
+        }
+    }
+
+    val speechIntentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        isListening = false
+        val spoken = result.data
+            ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            ?.firstOrNull()
+            ?.trim()
+            .orEmpty()
+        if (spoken.isNotEmpty()) {
+            val merged = if (speechPrefix.isBlank()) spoken else "${speechPrefix.trimEnd()} $spoken"
+            input = TextFieldValue(text = merged, selection = TextRange(merged.length))
+            photoPickerError = null
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
+
+    fun launchSystemSpeechDialog() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Ucapkan perintah atau pertanyaanmu...")
+        }
+        runCatching {
+            speechPrefix = input.text
+            isListening = true
+            photoPickerError = null
+            speechIntentLauncher.launch(intent)
+        }.onFailure {
+            isListening = false
+            photoPickerError = "Layanan pengenal suara tidak tersedia di perangkat ini."
+        }
+    }
+
+    fun stopListening() {
+        runCatching { speechRecognizerHolder.value?.stopListening() }
+        isListening = false
+    }
+
+    fun startInlineSpeechRecognition() {
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+            launchSystemSpeechDialog()
+            return
+        }
+        photoPickerError = null
+        speechPrefix = input.text
+        hadSpeechPartial = false
+
+        runCatching {
+            speechRecognizerHolder.value?.cancel()
+            speechRecognizerHolder.value?.destroy()
+        }
+
+        val recognizer = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
+        if (recognizer == null) {
+            launchSystemSpeechDialog()
+            return
+        }
+        speechRecognizerHolder.value = recognizer
+        recognizer.setRecognitionListener(
+            object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    isListening = true
+                }
+
+                override fun onBeginningOfSpeech() {
+                    isListening = true
+                }
+
+                override fun onRmsChanged(rmsdB: Float) = Unit
+
+                override fun onBufferReceived(buffer: ByteArray?) = Unit
+
+                override fun onEndOfSpeech() {
+                    isListening = false
+                }
+
+                override fun onError(error: Int) {
+                    isListening = false
+                    if (error == SpeechRecognizer.ERROR_NO_MATCH && hadSpeechPartial) {
+                        return
+                    }
+                    photoPickerError = when (error) {
+                        SpeechRecognizer.ERROR_NO_MATCH,
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
+                            "Suara belum terdengar jelas. Coba ucapkan lebih dekat ke mikrofon."
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                            "Izin mikrofon diperlukan untuk merekam suara."
+                        SpeechRecognizer.ERROR_AUDIO,
+                        SpeechRecognizer.ERROR_CLIENT ->
+                            "Mikrofon sedang sibuk atau gagal diakses. Coba ulangi."
+                        SpeechRecognizer.ERROR_NETWORK,
+                        SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                            "Koneksi internet diperlukan untuk mengenali suara."
+                        else -> "Pengenalan suara terhenti. Silakan coba lagi."
+                    }
+                }
+
+                override fun onResults(results: Bundle?) {
+                    isListening = false
+                    val spoken = results
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        ?.trim()
+                        .orEmpty()
+                    if (spoken.isNotEmpty()) {
+                        val merged = if (speechPrefix.isBlank()) spoken else "${speechPrefix.trimEnd()} $spoken"
+                        input = TextFieldValue(text = merged, selection = TextRange(merged.length))
+                        runCatching { focusRequester.requestFocus() }
+                    }
+                }
+
+                override fun onPartialResults(partialResults: Bundle?) {
+                    val partial = partialResults
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        ?.trim()
+                        .orEmpty()
+                    if (partial.isNotEmpty()) {
+                        hadSpeechPartial = true
+                        val merged = if (speechPrefix.isBlank()) partial else "${speechPrefix.trimEnd()} $partial"
+                        input = TextFieldValue(text = merged, selection = TextRange(merged.length))
+                    }
+                }
+
+                override fun onEvent(eventType: Int, params: Bundle?) = Unit
+            },
+        )
+
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "id-ID")
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+        runCatching {
+            isListening = true
+            recognizer.startListening(intent)
+        }.onFailure {
+            isListening = false
+            launchSystemSpeechDialog()
+        }
+    }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted: Boolean ->
+        if (granted) {
+            startInlineSpeechRecognition()
+        } else {
+            val hasSpeechActivity = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .resolveActivity(context.packageManager) != null
+            if (hasSpeechActivity) {
+                launchSystemSpeechDialog()
+            } else {
+                photoPickerError = "Izin mikrofon ditolak. Aktifkan izin mikrofon di pengaturan perangkat untuk menggunakan fitur suara."
+            }
+        }
+    }
+
+    fun toggleVoiceInput() {
+        if (isListening) {
+            stopListening()
+            return
+        }
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            startInlineSpeechRecognition()
+        } else {
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -229,6 +436,7 @@ fun AssistantScreen(
     val canSend = (input.text.isNotBlank() || !effectivePhotoPath.isNullOrBlank()) && !isLoading && !isPickingPhoto
 
     fun send(overrideText: String? = null) {
+        if (isListening) stopListening()
         val text = (overrideText ?: input.text).trim()
         if ((text.isEmpty() && effectivePhotoPath.isNullOrBlank()) || isLoading || isPickingPhoto) return
         val photoToSend = pendingPhotoPath
@@ -698,15 +906,63 @@ fun AssistantScreen(
             }
         }
 
+        if (isListening) {
+            HairlineRule()
+            val pulseTransition = rememberInfiniteTransition(label = "voice_pulse")
+            val pulseAlpha by pulseTransition.animateFloat(
+                initialValue = 0.45f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(650),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "voice_alpha",
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 680.dp)
+                    .align(Alignment.CenterHorizontally)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .testTag("assistant_listening_banner"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = pulseAlpha)),
+                )
+                Text(
+                    text = "Mendengarkan suaramu (Bahasa Indonesia)...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = { stopListening() },
+                    modifier = Modifier.minimumInteractiveComponentSize(),
+                ) {
+                    Text(
+                        text = "Selesai",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
+
         HairlineRule()
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 680.dp)
                 .align(Alignment.CenterHorizontally)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Box {
                 IconButton(
@@ -769,13 +1025,42 @@ fun AssistantScreen(
                     )
                 }
             }
+            IconButton(
+                onClick = { toggleVoiceInput() },
+                enabled = !isLoading && !isPickingPhoto,
+                modifier = Modifier.testTag("assistant_mic_button"),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isListening) MaterialTheme.colorScheme.primary
+                            else Color.Transparent,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                        contentDescription = stringResource(
+                            if (isListening) R.string.action_stop_voice else R.string.action_voice_input,
+                        ),
+                        tint = if (isListening) MaterialTheme.colorScheme.onPrimary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+            }
             OutlinedTextField(
                 value = input,
                 onValueChange = { input = it },
                 placeholder = {
                     Text(
-                        if (attachedTask != null) "Tanya tentang tugas ini..."
-                        else "Ketik perintah atau tanya soal...",
+                        when {
+                            isListening -> "Mendengarkan suara..."
+                            attachedTask != null -> "Tanya tentang tugas ini..."
+                            else -> "Ketik atau rekam suara..."
+                        },
                     )
                 },
                 singleLine = false,

@@ -174,7 +174,7 @@ class TaskAssistantEngine {
                             description = "Catatan opsional tugas atau fokus materi tambahan untuk CREATE_QUIZ",
                         ),
                         "deadlineIso" to Schema.string(
-                            description = "Tenggat waktu tugas format YYYY-MM-DD atau YYYY-MM-DDTHH:mm. Kosongkan jika tanpa tenggat.",
+                            description = "Untuk CREATE/UPDATE tugas: WAJIB isi format YYYY-MM-DD atau YYYY-MM-DDTHH:mm jika pengguna menyebut hari, tanggal, atau jam (mis. hari ini/besok/lusa/Senin/tgl 25/jam 7 malam). Isi null hanya jika benar-benar tanpa tenggat.",
                             nullable = true,
                         ),
                         "isGroup" to Schema.boolean(
@@ -250,7 +250,6 @@ class TaskAssistantEngine {
                         "targetTaskId",
                         "title",
                         "note",
-                        "deadlineIso",
                         "isGroup",
                         "members",
                         "subjectName",
@@ -283,8 +282,8 @@ class TaskAssistantEngine {
             1. Selalu jawab dalam Bahasa Indonesia yang ramah, ringkas, dan natural.
             2. Setiap tugas di daftar memiliki nomor urut tampilan (nomor=01, 02, 03) yang SAMA dengan halaman Tugas, serta id database.
                Jika pengguna menyebut "tugas 03", "tugas 3", "nomor 03", "#3", atau "tugas ketiga", WAJIB cocokkan ke baris nomor=03 dan isi targetTaskId dengan id database baris tersebut.
-            3. Gunakan tanggal & jam saat ini yang diberikan pada konteks untuk menghitung tenggat tugas, tanggal ujian, tanggal kehadiran, atau hari ("besok", "lusa", "Senin", dll).
-            4. Format deadlineIso harus YYYY-MM-DD atau YYYY-MM-DDTHH:mm (24 jam). Jika tanpa tenggat, isi null.
+            3. Gunakan konteks "Waktu sekarang" serta "Referensi tanggal cepat" untuk menghitung tenggat tugas, tanggal ujian, tanggal kehadiran, atau hari ("hari ini", "besok", "lusa", "Senin".."Minggu", "minggu depan", tanggal, jam).
+            4. PENTING UNTUK TUGAS (CREATE/UPDATE): Setiap kali pengguna menyebut hari, tanggal, atau jam apa pun (mis. "besok", "lusa", "hari jumat", "minggu depan", "jam 8 malam", "tgl 25"), WAJIB isi deadlineIso dengan format YYYY-MM-DD atau YYYY-MM-DDTHH:mm (24 jam, pakai titik dua :). Contoh: "PR MTK besok jam 7 malam" -> deadlineIso = "<tanggal besok>T19:00". Jangan isi null bila waktu atau hari sudah disebut!
             5. Untuk tugas kelompok (beberapa orang / kata "kelompok/grup/tim/bareng"), set isGroup = true dan isi array members.
             6. Untuk mata pelajaran (mis. "MTK", "B. Indo", "B. Ing", "PJOK", "Agama", "PKN"), cocokkan ke nama resmi lengkap pada subjectName (mis. "Matematika", "Bahasa Indonesia", "Bahasa Inggris", "Penjasorkes", "Pendidikan Agama", "PPKn"). Jika pengguna menyebut mapel baru yang belum ada, tetap isi subjectName dengan rapi (mis. "Bahasa Jepang").
             7. Untuk COMPLETE/UNCOMPLETE/UPDATE/DELETE tugas, selalu isi targetTaskId yang ada di daftar. Jika tidak ditemukan, jangan ubah sembarangan — jelaskan lewat reply dengan actions kosong.
@@ -539,9 +538,14 @@ class TaskAssistantEngine {
     ): AssistantResult {
         val now = Date()
         val nowLabel = SimpleDateFormat("EEEE, yyyy-MM-dd HH:mm", Locale.forLanguageTag("id-ID")).format(now)
+        val todayKey = DateUtils.todayKey()
+        val tomorrowKey = DateUtils.addDaysToKey(todayKey, 1)
+        val dayAfterKey = DateUtils.addDaysToKey(todayKey, 2)
+        val nextWeekKey = DateUtils.addDaysToKey(todayKey, 7)
 
         val promptText = buildString {
             appendLine("Waktu sekarang: $nowLabel")
+            appendLine("Referensi tanggal cepat: hari ini=$todayKey, besok=$tomorrowKey, lusa=$dayAfterKey, 7 hari lagi=$nextWeekKey")
             appendLine()
             appendLine("Daftar tugas pengguna saat ini (nomor=01, 02, 03 sesuai urutan tampil di halaman Tugas):")
             if (currentTasks.isEmpty()) {
@@ -863,6 +867,70 @@ class TaskAssistantEngine {
 
     companion object {
         private val TIME_REGEX = Regex("^(\\d{1,2})[:.](\\d{2})")
+        private val ISO_DATE_TIME_REGEX = Regex("(\\d{4})[-/](\\d{1,2})[-/](\\d{1,2})[T\\s]+(\\d{1,2})[:.](\\d{2})")
+        private val DMY_DATE_TIME_REGEX = Regex("(\\d{1,2})[-/](\\d{1,2})[-/](\\d{4})[T\\s]+(\\d{1,2})[:.](\\d{2})")
+        private val ISO_DATE_ONLY_REGEX = Regex("(\\d{4})[-/](\\d{1,2})[-/](\\d{1,2})")
+        private val DMY_DATE_ONLY_REGEX = Regex("(\\d{1,2})[-/](\\d{1,2})[-/](\\d{4})")
+
+        private val ID_EXPLICIT_TIME_COLON_REGEX = Regex(
+            "(?:\\b(?:jam|pukul|pkl)\\s*)?(\\d{1,2})[:.](\\d{2})(?![./-]\\d)(?:\\s*(pagi|siang|sore|malam|wib|wita|wit)\\b)?",
+        )
+        private val ID_HOUR_ONLY_REGEX = Regex(
+            "\\b(?:jam|pukul|pkl)\\s*(\\d{1,2})(?:\\s*(pagi|siang|sore|malam|wib|wita|wit))?\\b",
+        )
+        private val ID_MONTH_DATE_REGEX = Regex(
+            "\\b(\\d{1,2})\\s+(januari|jan|februari|feb|maret|mar|april|apr|mei|juni|jun|juli|jul|agustus|agu|agt|september|sep|sept|oktober|okt|november|nov|desember|des)(?:\\s+(\\d{4}))?\\b",
+        )
+        private val ID_NUMERIC_DATE_REGEX = Regex(
+            "(?<!:)\\b(\\d{1,2})[/-](\\d{1,2})(?:[/-](\\d{2,4}))?\\b(?!\\s*(?:wib|wita|wit))",
+        )
+        private val ID_DAYS_FROM_NOW_REGEX = Regex("\\b(\\d{1,2})\\s+hari\\s+lagi\\b")
+        private val ID_TANGGAL_DAY_REGEX = Regex("\\b(?:tanggal|tgl)\\s+(\\d{1,2})\\b")
+        private val ID_WEEKDAY_REGEX = Regex(
+            "\\b(hari\\s+minggu|senin|selasa|rabu|kamis|jumat|jum'at|jumaat|sabtu|minggu|ahad)\\b(?:\\s+(depan|ini|berikutnya|nanti))?",
+        )
+
+        private val MONTH_NAME_MAP = mapOf(
+            "januari" to java.util.Calendar.JANUARY,
+            "jan" to java.util.Calendar.JANUARY,
+            "februari" to java.util.Calendar.FEBRUARY,
+            "feb" to java.util.Calendar.FEBRUARY,
+            "maret" to java.util.Calendar.MARCH,
+            "mar" to java.util.Calendar.MARCH,
+            "april" to java.util.Calendar.APRIL,
+            "apr" to java.util.Calendar.APRIL,
+            "mei" to java.util.Calendar.MAY,
+            "juni" to java.util.Calendar.JUNE,
+            "jun" to java.util.Calendar.JUNE,
+            "juli" to java.util.Calendar.JULY,
+            "jul" to java.util.Calendar.JULY,
+            "agustus" to java.util.Calendar.AUGUST,
+            "agu" to java.util.Calendar.AUGUST,
+            "agt" to java.util.Calendar.AUGUST,
+            "september" to java.util.Calendar.SEPTEMBER,
+            "sep" to java.util.Calendar.SEPTEMBER,
+            "sept" to java.util.Calendar.SEPTEMBER,
+            "oktober" to java.util.Calendar.OCTOBER,
+            "okt" to java.util.Calendar.OCTOBER,
+            "november" to java.util.Calendar.NOVEMBER,
+            "nov" to java.util.Calendar.NOVEMBER,
+            "desember" to java.util.Calendar.DECEMBER,
+            "des" to java.util.Calendar.DECEMBER,
+        )
+
+        private val WEEKDAY_MAP = mapOf(
+            "senin" to java.util.Calendar.MONDAY,
+            "selasa" to java.util.Calendar.TUESDAY,
+            "rabu" to java.util.Calendar.WEDNESDAY,
+            "kamis" to java.util.Calendar.THURSDAY,
+            "jumat" to java.util.Calendar.FRIDAY,
+            "jum'at" to java.util.Calendar.FRIDAY,
+            "jumaat" to java.util.Calendar.FRIDAY,
+            "sabtu" to java.util.Calendar.SATURDAY,
+            "minggu" to java.util.Calendar.SUNDAY,
+            "hari minggu" to java.util.Calendar.SUNDAY,
+            "ahad" to java.util.Calendar.SUNDAY,
+        )
 
         fun formatMinutesColon(totalMinutes: Int): String {
             val safe = totalMinutes.coerceIn(0, 24 * 60 - 1)
@@ -878,27 +946,299 @@ class TaskAssistantEngine {
             return h * 60 + min
         }
 
-        fun parseDeadlineIso(raw: String?): Pair<Long?, Boolean> {
+        private fun buildCalendarMillis(
+            year: Int,
+            monthZeroBased: Int,
+            day: Int,
+            hour: Int,
+            minute: Int,
+        ): Long? {
+            if (year !in 2000..2100 || monthZeroBased !in 0..11 || hour !in 0..23 || minute !in 0..59) return null
+            val cal = java.util.Calendar.getInstance().apply {
+                isLenient = false
+                set(year, monthZeroBased, 1, hour, minute, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }
+            val maxDay = cal.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
+            if (day !in 1..maxDay) return null
+            cal.set(java.util.Calendar.DAY_OF_MONTH, day)
+            return cal.timeInMillis
+        }
+
+        fun parseDeadlineIso(raw: String?, nowMillis: Long = System.currentTimeMillis()): Pair<Long?, Boolean> {
             if (raw.isNullOrBlank()) return null to false
             val cleaned = raw.trim()
-            return if (cleaned.contains("T")) {
-                val parsed = runCatching {
-                    SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US).parse(cleaned.take(16))
-                }.getOrNull()
-                if (parsed != null) parsed.time to true else null to false
-            } else {
-                val parsed = runCatching {
-                    val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(cleaned.take(10))
-                    if (date != null) {
-                        val key = DateUtils.epochToDateKey(date.time)
-                        val cal = DateUtils.dateKeyToCalendar(key)
-                        cal.set(java.util.Calendar.HOUR_OF_DAY, 23)
-                        cal.set(java.util.Calendar.MINUTE, 59)
-                        cal.timeInMillis
-                    } else null
-                }.getOrNull()
-                parsed to false
+            val lower = cleaned.lowercase(Locale.US)
+            if (lower in setOf("null", "none", "n/a", "tidak ada", "tanpa tenggat", "-")) {
+                return null to false
             }
+
+            ISO_DATE_TIME_REGEX.find(cleaned)?.let { m ->
+                val y = m.groupValues[1].toIntOrNull()
+                val mon = m.groupValues[2].toIntOrNull()
+                val d = m.groupValues[3].toIntOrNull()
+                val h = m.groupValues[4].toIntOrNull()
+                val min = m.groupValues[5].toIntOrNull()
+                if (y != null && mon != null && d != null && h != null && min != null) {
+                    val millis = buildCalendarMillis(y, mon - 1, d, h, min)
+                    if (millis != null) return millis to true
+                }
+            }
+
+            DMY_DATE_TIME_REGEX.find(cleaned)?.let { m ->
+                val d = m.groupValues[1].toIntOrNull()
+                val mon = m.groupValues[2].toIntOrNull()
+                val y = m.groupValues[3].toIntOrNull()
+                val h = m.groupValues[4].toIntOrNull()
+                val min = m.groupValues[5].toIntOrNull()
+                if (y != null && mon != null && d != null && h != null && min != null) {
+                    val millis = buildCalendarMillis(y, mon - 1, d, h, min)
+                    if (millis != null) return millis to true
+                }
+            }
+
+            ISO_DATE_ONLY_REGEX.find(cleaned)?.let { m ->
+                val y = m.groupValues[1].toIntOrNull()
+                val mon = m.groupValues[2].toIntOrNull()
+                val d = m.groupValues[3].toIntOrNull()
+                if (y != null && mon != null && d != null) {
+                    val millis = buildCalendarMillis(y, mon - 1, d, 23, 59)
+                    if (millis != null) return millis to false
+                }
+            }
+
+            DMY_DATE_ONLY_REGEX.find(cleaned)?.let { m ->
+                val d = m.groupValues[1].toIntOrNull()
+                val mon = m.groupValues[2].toIntOrNull()
+                val y = m.groupValues[3].toIntOrNull()
+                if (y != null && mon != null && d != null) {
+                    val millis = buildCalendarMillis(y, mon - 1, d, 23, 59)
+                    if (millis != null) return millis to false
+                }
+            }
+
+            return inferDeadlineFromIndonesianText(cleaned, nowMillis)
+        }
+
+        private fun adjustIndonesianHour(rawHour: Int, period: String?): Pair<Int, Boolean>? {
+            if (rawHour !in 0..24) return null
+            val p = period?.lowercase(Locale.US).orEmpty()
+            var h = rawHour
+            var forceMinute59 = false
+            when (p) {
+                "pagi" -> if (h == 12) h = 0
+                "siang" -> if (h in 1..5) h += 12
+                "sore" -> if (h in 1..11) h += 12
+                "malam" -> when {
+                    h in 1..11 -> h += 12
+                    h == 12 -> {
+                        h = 23
+                        forceMinute59 = true
+                    }
+                }
+            }
+            if (h == 24) {
+                h = 23
+                forceMinute59 = true
+            }
+            if (h !in 0..23) return null
+            return h to forceMinute59
+        }
+
+        /**
+         * Fallback natural-language deadline parser for Bahasa Indonesia prompts
+         * when the LLM omits or misformats `deadlineIso`.
+         */
+        fun inferDeadlineFromIndonesianText(
+            rawText: String?,
+            nowMillis: Long = System.currentTimeMillis(),
+        ): Pair<Long?, Boolean> {
+            if (rawText.isNullOrBlank()) return null to false
+            val text = rawText.lowercase(Locale.forLanguageTag("id-ID"))
+            if ("tanpa tenggat" in text || "hapus tenggat" in text || "kosongkan tenggat" in text) {
+                return null to false
+            }
+
+            val baseCal = java.util.Calendar.getInstance().apply {
+                timeInMillis = nowMillis
+                set(java.util.Calendar.SECOND, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }
+
+            // 1. Parse explicit time (e.g. "jam 19.30", "pukul 08:00", "jam 7 malam", "20:00 WIB")
+            var parsedTime: Pair<Int, Int>? = null
+            ID_EXPLICIT_TIME_COLON_REGEX.findAll(text).forEach { match ->
+                if (parsedTime != null) return@forEach
+                val full = match.value
+                val rawHour = match.groupValues[1].toIntOrNull() ?: return@forEach
+                val rawMin = match.groupValues[2].toIntOrNull() ?: return@forEach
+                val period = match.groupValues[3].takeIf { it.isNotBlank() }
+                val hasKeywordOrColon = full.contains(':') ||
+                    full.contains("jam") ||
+                    full.contains("pukul") ||
+                    full.contains("pkl") ||
+                    period != null
+                if (!hasKeywordOrColon) return@forEach
+                if (rawMin !in 0..59) return@forEach
+                val adjusted = adjustIndonesianHour(rawHour, period) ?: return@forEach
+                val finalMin = if (adjusted.second) 59 else rawMin
+                parsedTime = adjusted.first to finalMin
+            }
+            if (parsedTime == null) {
+                ID_HOUR_ONLY_REGEX.find(text)?.let { match ->
+                    val rawHour = match.groupValues[1].toIntOrNull() ?: return@let
+                    val period = match.groupValues[2].takeIf { it.isNotBlank() }
+                    val adjusted = adjustIndonesianHour(rawHour, period) ?: return@let
+                    val finalMin = if (adjusted.second) 59 else 0
+                    parsedTime = adjusted.first to finalMin
+                }
+            }
+
+            // 2. Parse explicit or relative date
+            var targetDateCal: java.util.Calendar? = null
+
+            // 2a. Explicit Indonesian month name: "25 Desember", "3 Jan 2027"
+            ID_MONTH_DATE_REGEX.find(text)?.let { m ->
+                val day = m.groupValues[1].toIntOrNull()
+                val month = MONTH_NAME_MAP[m.groupValues[2]]
+                val year = m.groupValues[3].toIntOrNull() ?: baseCal.get(java.util.Calendar.YEAR)
+                if (day != null && month != null) {
+                    val cal = java.util.Calendar.getInstance().apply {
+                        isLenient = false
+                        set(year, month, 1, 0, 0, 0)
+                        set(java.util.Calendar.MILLISECOND, 0)
+                    }
+                    val maxDay = cal.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
+                    if (day in 1..maxDay) {
+                        cal.set(java.util.Calendar.DAY_OF_MONTH, day)
+                        if (m.groupValues[3].isBlank() && cal.timeInMillis < nowMillis - 30L * 86_400_000L) {
+                            cal.add(java.util.Calendar.YEAR, 1)
+                        }
+                        targetDateCal = cal
+                    }
+                }
+            }
+
+            // 2b. Numeric dd/MM or dd/MM/yyyy
+            if (targetDateCal == null) {
+                ID_NUMERIC_DATE_REGEX.findAll(text).forEach { m ->
+                    if (targetDateCal != null) return@forEach
+                    val day = m.groupValues[1].toIntOrNull() ?: return@forEach
+                    val month = m.groupValues[2].toIntOrNull() ?: return@forEach
+                    val rawYear = m.groupValues[3]
+                    if (day !in 1..31 || month !in 1..12) return@forEach
+                    val year = when (rawYear.length) {
+                        4 -> rawYear.toIntOrNull() ?: baseCal.get(java.util.Calendar.YEAR)
+                        2 -> 2000 + (rawYear.toIntOrNull() ?: return@forEach)
+                        else -> baseCal.get(java.util.Calendar.YEAR)
+                    }
+                    val cal = java.util.Calendar.getInstance().apply {
+                        isLenient = false
+                        set(year, month - 1, 1, 0, 0, 0)
+                        set(java.util.Calendar.MILLISECOND, 0)
+                    }
+                    val maxDay = cal.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
+                    if (day in 1..maxDay) {
+                        cal.set(java.util.Calendar.DAY_OF_MONTH, day)
+                        if (rawYear.isBlank() && cal.timeInMillis < nowMillis - 30L * 86_400_000L) {
+                            cal.add(java.util.Calendar.YEAR, 1)
+                        }
+                        targetDateCal = cal
+                    }
+                }
+            }
+
+            // 2c. Relative words & weekdays
+            if (targetDateCal == null) {
+                when {
+                    Regex("\\b(besok\\s+lusa|lusa)\\b").containsMatchIn(text) -> {
+                        targetDateCal = (baseCal.clone() as java.util.Calendar).apply {
+                            add(java.util.Calendar.DAY_OF_YEAR, 2)
+                        }
+                    }
+                    Regex("\\b(besok|esok)\\b").containsMatchIn(text) -> {
+                        targetDateCal = (baseCal.clone() as java.util.Calendar).apply {
+                            add(java.util.Calendar.DAY_OF_YEAR, 1)
+                        }
+                    }
+                    Regex("\\b(hari\\s+ini|malam\\s+ini|nanti\\s+malam|sore\\s+ini|siang\\s+ini|pagi\\s+ini)\\b").containsMatchIn(text) -> {
+                        targetDateCal = (baseCal.clone() as java.util.Calendar)
+                    }
+                    ID_DAYS_FROM_NOW_REGEX.containsMatchIn(text) -> {
+                        val days = ID_DAYS_FROM_NOW_REGEX.find(text)?.groupValues?.get(1)?.toIntOrNull()
+                        if (days != null && days in 0..365) {
+                            targetDateCal = (baseCal.clone() as java.util.Calendar).apply {
+                                add(java.util.Calendar.DAY_OF_YEAR, days)
+                            }
+                        }
+                    }
+                    else -> {
+                        val weekdayMatch = ID_WEEKDAY_REGEX.find(text)
+                        if (weekdayMatch != null) {
+                            val dayToken = weekdayMatch.groupValues[1]
+                            val modifier = weekdayMatch.groupValues[2]
+                            if (dayToken == "minggu" && (modifier == "depan" || modifier == "berikutnya")) {
+                                targetDateCal = (baseCal.clone() as java.util.Calendar).apply {
+                                    add(java.util.Calendar.DAY_OF_YEAR, 7)
+                                }
+                            } else {
+                                val targetDow = WEEKDAY_MAP[dayToken]
+                                if (targetDow != null) {
+                                    val currentDow = baseCal.get(java.util.Calendar.DAY_OF_WEEK)
+                                    var diff = (targetDow - currentDow + 7) % 7
+                                    if (diff == 0 && (modifier == "depan" || modifier == "berikutnya")) {
+                                        diff = 7
+                                    }
+                                    targetDateCal = (baseCal.clone() as java.util.Calendar).apply {
+                                        add(java.util.Calendar.DAY_OF_YEAR, diff)
+                                    }
+                                }
+                            }
+                        } else if (Regex("\\b(minggu|pekan)\\s+(depan|berikutnya)\\b").containsMatchIn(text)) {
+                            targetDateCal = (baseCal.clone() as java.util.Calendar).apply {
+                                add(java.util.Calendar.DAY_OF_YEAR, 7)
+                            }
+                        } else {
+                            ID_TANGGAL_DAY_REGEX.find(text)?.let { m ->
+                                val day = m.groupValues[1].toIntOrNull()
+                                if (day != null && day in 1..31) {
+                                    val cal = (baseCal.clone() as java.util.Calendar)
+                                    val todayDom = cal.get(java.util.Calendar.DAY_OF_MONTH)
+                                    if (day < todayDom) {
+                                        cal.add(java.util.Calendar.MONTH, 1)
+                                    }
+                                    val maxDay = cal.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
+                                    if (day <= maxDay) {
+                                        cal.set(java.util.Calendar.DAY_OF_MONTH, day)
+                                        targetDateCal = cal
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (targetDateCal == null && parsedTime == null) {
+                return null to false
+            }
+
+            val finalCal = targetDateCal ?: (baseCal.clone() as java.util.Calendar)
+            val resolvedTime = parsedTime
+            val hasTime = resolvedTime != null
+            if (resolvedTime != null) {
+                finalCal.set(java.util.Calendar.HOUR_OF_DAY, resolvedTime.first)
+                finalCal.set(java.util.Calendar.MINUTE, resolvedTime.second)
+                if (targetDateCal == null && finalCal.timeInMillis < nowMillis - 60_000L) {
+                    finalCal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+                }
+            } else {
+                finalCal.set(java.util.Calendar.HOUR_OF_DAY, 23)
+                finalCal.set(java.util.Calendar.MINUTE, 59)
+            }
+            finalCal.set(java.util.Calendar.SECOND, 0)
+            finalCal.set(java.util.Calendar.MILLISECOND, 0)
+            return finalCal.timeInMillis to hasTime
         }
     }
 }

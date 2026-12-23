@@ -34,9 +34,9 @@ Aplikasi Android lokal bernuansa editorial minimal hangat dengan **tema cerah ba
 
 ```bash
 gradle :app:testDebugUnitTest
-gradle :app:assembleDebug
+gradle :app:assembleRelease
 ```
 
 ## Build APK Otomatis (GitHub Actions)
 
-Repositori ini menyertakan workflow `.github/workflows/build-apk.yml` yang otomatis membangun `app-debug.apk` pada setiap push ke branch `main` (maupun secara manual lewat `workflow_dispatch`), menyimpannya sebagai artifact cadangan `app-debug-apk`, dan menerbitkannya ke **GitHub Releases** dengan nama aset `app-debug.apk`.
+Repositori ini menyertakan workflow `.github/workflows/build-apk.yml` yang otomatis membangun **release APK** (`app-release.apk`) pada setiap push ke branch `main` (maupun secara manual lewat `workflow_dispatch`), menyimpannya sebagai artifact cadangan `app-release-apk`, dan menerbitkannya ke **GitHub Releases** dengan nama aset `app-release.apk`.

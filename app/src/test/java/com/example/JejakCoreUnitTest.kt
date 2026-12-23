@@ -70,6 +70,56 @@ class JejakCoreUnitTest {
         assertTrue(dtHasTime)
         assertEquals("2026-12-25", DateUtils.epochToDateKey(dtMillis!!))
         assertEquals("20:30", DateUtils.timeOnlyLabel(dtMillis))
+
+        val (spaceMillis, spaceHasTime) = TaskAssistantEngine.parseDeadlineIso("2026-12-25 8.05")
+        assertNotNull(spaceMillis)
+        assertTrue(spaceHasTime)
+        assertEquals("2026-12-25", DateUtils.epochToDateKey(spaceMillis!!))
+        assertEquals("08:05", DateUtils.timeOnlyLabel(spaceMillis))
+
+        val (dmyMillis, dmyHasTime) = TaskAssistantEngine.parseDeadlineIso("25/12/2026")
+        assertNotNull(dmyMillis)
+        assertFalse(dmyHasTime)
+        assertEquals("2026-12-25", DateUtils.epochToDateKey(dmyMillis!!))
+
+        val (nullTextMillis, nullTextHasTime) = TaskAssistantEngine.parseDeadlineIso("null")
+        assertNull(nullTextMillis)
+        assertFalse(nullTextHasTime)
+    }
+
+    @Test
+    fun `inferDeadlineFromIndonesianText resolves relative days and Indonesian times`() {
+        // Tuesday, 2026-12-22 10:00 local time
+        val anchorMillis = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 22, 10, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val (tomorrowMillis, tomorrowHasTime) = TaskAssistantEngine.inferDeadlineFromIndonesianText(
+            "Tambahkan PR Matematika besok jam 7 malam",
+            nowMillis = anchorMillis,
+        )
+        assertNotNull(tomorrowMillis)
+        assertTrue(tomorrowHasTime)
+        assertEquals("2026-12-23", DateUtils.epochToDateKey(tomorrowMillis!!))
+        assertEquals("19:00", DateUtils.timeOnlyLabel(tomorrowMillis))
+
+        val (fridayMillis, fridayHasTime) = TaskAssistantEngine.inferDeadlineFromIndonesianText(
+            "Tolong catat PR Fisika halaman 12 dikumpul hari Jumat",
+            nowMillis = anchorMillis,
+        )
+        assertNotNull(fridayMillis)
+        assertFalse(fridayHasTime)
+        assertEquals("2026-12-25", DateUtils.epochToDateKey(fridayMillis!!))
+
+        val (monthMillis, monthHasTime) = TaskAssistantEngine.inferDeadlineFromIndonesianText(
+            "Tugas Biologi tanggal 28 Desember pukul 08.30",
+            nowMillis = anchorMillis,
+        )
+        assertNotNull(monthMillis)
+        assertTrue(monthHasTime)
+        assertEquals("2026-12-28", DateUtils.epochToDateKey(monthMillis!!))
+        assertEquals("08:30", DateUtils.timeOnlyLabel(monthMillis))
     }
 
     @Test

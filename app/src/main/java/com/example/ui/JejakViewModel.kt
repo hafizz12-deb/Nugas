@@ -773,7 +773,12 @@ class JejakViewModel(
                         when (action.type) {
                             AssistantActionType.CREATE -> {
                                 if (action.title.isNotBlank()) {
-                                    val (dlMillis, hasTime) = TaskAssistantEngine.parseDeadlineIso(action.deadlineIso)
+                                    val parsedDeadline = TaskAssistantEngine.parseDeadlineIso(action.deadlineIso)
+                                    val (dlMillis, hasTime) = if (parsedDeadline.first != null) {
+                                        parsedDeadline
+                                    } else {
+                                        TaskAssistantEngine.inferDeadlineFromIndonesianText(effectivePrompt)
+                                    }
                                     val matchedSubject = action.subjectName?.let { raw ->
                                         subjects.value.firstOrNull {
                                             it.name.equals(raw, ignoreCase = true) ||
@@ -834,10 +839,24 @@ class JejakViewModel(
                             AssistantActionType.UPDATE -> {
                                 val target = resolveTaskById(action.targetTaskId, displayTasks, allTasks)
                                 if (target != null) {
-                                    val (dlMillis, hasTime) = if (action.deadlineIso != null) {
-                                        TaskAssistantEngine.parseDeadlineIso(action.deadlineIso)
-                                    } else {
-                                        target.task.deadlineEpochMillis to target.task.hasDeadlineTime
+                                    val lowerPrompt = effectivePrompt.lowercase()
+                                    val clearDeadline = "hapus tenggat" in lowerPrompt ||
+                                        "tanpa tenggat" in lowerPrompt ||
+                                        "kosongkan tenggat" in lowerPrompt
+                                    val (dlMillis, hasTime) = when {
+                                        clearDeadline -> null to false
+                                        action.deadlineIso != null -> {
+                                            val parsed = TaskAssistantEngine.parseDeadlineIso(action.deadlineIso)
+                                            if (parsed.first != null) parsed
+                                            else {
+                                                val inferred = TaskAssistantEngine.inferDeadlineFromIndonesianText(effectivePrompt)
+                                                if (inferred.first != null) inferred else (target.task.deadlineEpochMillis to target.task.hasDeadlineTime)
+                                            }
+                                        }
+                                        else -> {
+                                            val inferred = TaskAssistantEngine.inferDeadlineFromIndonesianText(effectivePrompt)
+                                            if (inferred.first != null) inferred else (target.task.deadlineEpochMillis to target.task.hasDeadlineTime)
+                                        }
                                     }
                                     val nextTitle = action.title.ifBlank { target.task.title }
                                     val nextNote = action.note.ifBlank { target.task.note }
