@@ -943,7 +943,7 @@ fun TaskEditorSheet(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SubjectPickerDialog(
+fun SubjectPickerDialog(
     subjects: List<SubjectEntity>,
     selectedSubjectId: Long?,
     onSelect: (Long?) -> Unit,

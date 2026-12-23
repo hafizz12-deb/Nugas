@@ -15,8 +15,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TaskEntity::class,
         TaskMemberEntity::class,
         JournalEntryEntity::class,
+        ScheduleSlotEntity::class,
+        DayScheduleMetaEntity::class,
+        AttendanceEntity::class,
+        ExamEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class JejakDatabase : RoomDatabase() {
@@ -49,6 +53,57 @@ abstract class JejakDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `schedule_slots` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `dayOfWeek` INTEGER NOT NULL,
+                        `isBreak` INTEGER NOT NULL,
+                        `subjectId` INTEGER DEFAULT NULL,
+                        `customTitle` TEXT NOT NULL,
+                        `startMinutes` INTEGER NOT NULL,
+                        `endMinutes` INTEGER NOT NULL,
+                        `booksNote` TEXT NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `day_schedule_meta` (
+                        `dayOfWeek` INTEGER NOT NULL PRIMARY KEY,
+                        `uniform` TEXT NOT NULL,
+                        `piket` TEXT NOT NULL,
+                        `kasAmount` INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `attendance_records` (
+                        `dateKey` TEXT NOT NULL PRIMARY KEY,
+                        `statusKey` TEXT NOT NULL,
+                        `updatedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `exams` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `subjectId` INTEGER DEFAULT NULL,
+                        `title` TEXT NOT NULL,
+                        `dateKey` TEXT NOT NULL,
+                        `startMinutes` INTEGER NOT NULL,
+                        `roomOrNote` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun getInstance(context: Context): JejakDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -56,7 +111,7 @@ abstract class JejakDatabase : RoomDatabase() {
                     JejakDatabase::class.java,
                     "jejak_local.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

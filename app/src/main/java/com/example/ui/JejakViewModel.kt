@@ -5,25 +5,29 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AssistantActionType
+import com.example.ai.ScheduleAssistantContext
 import com.example.ai.TaskAssistantEngine
 import com.example.ai.TaskQuiz
+import com.example.ai.ensureFirebaseInitialized
+import com.example.ai.lastFirebaseInitError
 import com.example.data.JejakRepository
 import com.example.data.ThemePreferences
-import com.example.data.local.DailyCheckinEntity
-import com.example.data.local.HabitCategory
-import com.example.data.local.HabitEntity
-import com.example.data.local.JournalEntryEntity
-import com.example.data.local.MoodType
+import com.example.data.local.AttendanceStatus
+import com.example.data.local.DayScheduleMetaEntity
+import com.example.data.local.ExamEntity
+import com.example.data.local.ScheduleSlotEntity
 import com.example.data.local.SubjectEntity
+import com.example.data.local.SubjectPalette
 import com.example.data.local.TaskEntity
 import com.example.data.local.TaskFilter
 import com.example.data.local.TaskWithMembers
-import com.example.focus.FocusMonitorService
-import com.example.focus.FocusPreferences
-import com.example.focus.FocusSessionConfig
+import java.util.Calendar
 import com.example.notifications.TaskReminderScheduler
 import com.example.ui.components.QuizAttemptState
 import com.example.ui.components.TaskPhotoMemoryCache
+import com.example.ui.components.formatMinutesDot
+import com.example.ui.components.formatRupiah
+import com.example.ui.components.schoolDayFullName
 import com.example.ui.screens.AssistantChatMessage
 import com.example.util.DateUtils
 import com.example.util.TaskPhotoStorage
@@ -35,6 +39,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -43,33 +48,18 @@ private const val TAG = "JejakViewModel"
 private val TASK_NUMBER_REF_REGEX = Regex("(?:\\btugas|\\bnomor|\\bno\\.?|#)\\s*0?(\\d+)", RegexOption.IGNORE_CASE)
 private val QUIZ_INTENT_REGEX = Regex("\\b(kuis|quiz|latihan\\s*soal|buat(?:kan)?\\s*soal|bikin\\s*soal)\\b", RegexOption.IGNORE_CASE)
 private val QUIZ_COUNT_REGEX = Regex("(\\d+)\\s*soal\\b", RegexOption.IGNORE_CASE)
-
-data class HabitDayItem(
-    val habit: HabitEntity,
-    val isDone: Boolean,
-    val currentStreak: Int,
-)
-
-data class WeekDaySummary(
-    val dateKey: String,
-    val dayShort: String,
-    val dayNumber: String,
-    val completedCount: Int,
-    val totalCount: Int,
-    val isToday: Boolean,
-    val isSelected: Boolean,
-)
+private val SCHEDULE_PHOTO_EDIT_REGEX = Regex("\\b(jadwal|pelajaran|mapel|seragam|piket|uang\\s*kas|kas|ujian|absen|kehadiran|masukkan|input|tambah|ubah|edit|ganti|hapus|pindah)\\b", RegexOption.IGNORE_CASE)
+private val DATE_KEY_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
 
 data class TodayUiState(
-    val selectedDateKey: String = DateUtils.todayKey(),
-    val weekDays: List<WeekDaySummary> = emptyList(),
-    val habits: List<HabitDayItem> = emptyList(),
-    val completedCount: Int = 0,
-    val totalCount: Int = 0,
-    val mood: MoodType? = null,
-    val urgentTasksCount: Int = 0,
-    val nextUrgentTask: TaskWithMembers? = null,
-    val hasJournalForSelectedDay: Boolean = false,
+    val todayKey: String = DateUtils.todayKey(),
+    val todayCalendarDayOfWeek: Int = Calendar.MONDAY, // Calendar.SUNDAY..SATURDAY
+    val activeTasksCount: Int = 0,
+    val dueWithin2DaysTasks: List<TaskWithMembers> = emptyList(),
+    val scheduleSlots: List<ScheduleSlotEntity> = emptyList(),
+    val dayMetaMap: Map<Int, DayScheduleMetaEntity> = emptyMap(),
+    val exams: List<ExamEntity> = emptyList(),
+    val subjects: List<SubjectEntity> = emptyList(),
 )
 
 data class TasksUiState(
@@ -85,44 +75,55 @@ data class TasksUiState(
     val completedCount: Int = 0,
 )
 
-data class JournalUiState(
-    val allEntries: List<JournalEntryEntity> = emptyList(),
-    val filteredEntries: List<JournalEntryEntity> = emptyList(),
-    val searchQuery: String = "",
-    val moodFilter: MoodType? = null,
-    val habitCountByDate: Map<String, Int> = emptyMap(),
+data class ScheduleUiState(
+    val selectedDayOfWeek: Int = 1, // 1 = Senin .. 6 = Sabtu
+    val weekDates: Map<Int, String> = emptyMap(), // dayOfWeek -> yyyy-MM-dd
+    val allSlots: List<ScheduleSlotEntity> = emptyList(),
+    val slotsForSelectedDay: List<ScheduleSlotEntity> = emptyList(),
+    val dayMetaMap: Map<Int, DayScheduleMetaEntity> = emptyMap(),
+    val attendanceMap: Map<String, AttendanceStatus> = emptyMap(),
+    val exams: List<ExamEntity> = emptyList(),
+    val subjects: List<SubjectEntity> = emptyList(),
+    val todayKey: String = DateUtils.todayKey(),
+    val todayDayOfWeek: Int = 1,
 )
 
-data class HeatmapDay(
-    val dateKey: String,
-    val completedCount: Int,
-    val totalActiveHabits: Int,
-    val ratio: Float,
-    val isFuture: Boolean,
-)
+private fun currentSchoolDayOfWeek(): Int {
+    val cal = Calendar.getInstance()
+    return when (cal.get(Calendar.DAY_OF_WEEK)) {
+        Calendar.MONDAY -> 1
+        Calendar.TUESDAY -> 2
+        Calendar.WEDNESDAY -> 3
+        Calendar.THURSDAY -> 4
+        Calendar.FRIDAY -> 5
+        Calendar.SATURDAY -> 6
+        else -> 1 // Minggu defaults to Senin
+    }
+}
 
-data class HabitBreakdownItem(
-    val habit: HabitEntity,
-    val completedIn30Days: Int,
-    val rate: Float,
-    val streak: Int,
-)
-
-data class InsightsUiState(
-    val consistency30DaysPercent: Int = 0,
-    val bestStreakDays: Int = 0,
-    val totalJournalEntries: Int = 0,
-    val completedTasksTotal: Int = 0,
-    val activeTasksTotal: Int = 0,
-    val heatmapWeeks: List<List<HeatmapDay>> = emptyList(),
-    val habitBreakdown: List<HabitBreakdownItem> = emptyList(),
-)
+private fun currentWeekDateKeys(): Map<Int, String> {
+    val cal = Calendar.getInstance()
+    cal.set(Calendar.HOUR_OF_DAY, 0)
+    cal.set(Calendar.MINUTE, 0)
+    cal.set(Calendar.SECOND, 0)
+    cal.set(Calendar.MILLISECOND, 0)
+    val dow = cal.get(Calendar.DAY_OF_WEEK)
+    val diffFromMonday = when (dow) {
+        Calendar.SUNDAY -> -6
+        else -> Calendar.MONDAY - dow
+    }
+    cal.add(Calendar.DAY_OF_YEAR, diffFromMonday)
+    return (1..6).associateWith { index ->
+        val key = DateUtils.epochToDateKey(cal.timeInMillis)
+        if (index < 6) cal.add(Calendar.DAY_OF_YEAR, 1)
+        key
+    }
+}
 
 class JejakViewModel(
     private val appContext: Context,
     private val repository: JejakRepository,
     private val themePreferences: ThemePreferences,
-    private val focusPreferences: FocusPreferences,
     private val assistantEngine: TaskAssistantEngine,
 ) : ViewModel() {
 
@@ -133,19 +134,10 @@ class JejakViewModel(
             initialValue = false,
         )
 
-    val focusConfig: StateFlow<FocusSessionConfig> = focusPreferences.config
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = FocusSessionConfig(),
-        )
-
-    private val selectedDateKey = MutableStateFlow(DateUtils.todayKey())
     private val taskFilter = MutableStateFlow(TaskFilter.SEMUA)
     private val selectedSubjectFilterId = MutableStateFlow<Long?>(null)
     private val sortTasksBySubject = MutableStateFlow(false)
-    private val journalSearch = MutableStateFlow("")
-    private val journalMoodFilter = MutableStateFlow<MoodType?>(null)
+    private val selectedScheduleDay = MutableStateFlow(currentSchoolDayOfWeek())
 
     init {
         viewModelScope.launch {
@@ -176,68 +168,35 @@ class JejakViewModel(
     private val _activeQuizId = MutableStateFlow<Long?>(null)
     val activeQuizId: StateFlow<Long?> = _activeQuizId.asStateFlow()
 
-    val allHabits: StateFlow<List<HabitEntity>> = repository.allHabits
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    private val checkinMapFlow = repository.allCheckins
-
     val todayState: StateFlow<TodayUiState> = combine(
-        selectedDateKey,
-        repository.activeHabits,
-        checkinMapFlow,
         repository.tasksWithMembers,
-        repository.journalEntries,
-    ) { dateKey, habits, checkins, tasks, journals ->
-        val byDate = checkins.associateBy { it.dateKey }
-        val activeIds = habits.map { it.id }.toSet()
-        val selectedCheckin = byDate[dateKey]
-        val completedForSelected = selectedCheckin?.completedIds()?.intersect(activeIds) ?: emptySet()
-
+        repository.scheduleSlots,
+        repository.dayScheduleMeta,
+        repository.exams,
+        repository.subjects,
+    ) { tasks, slots, metas, examList, subjectList ->
         val todayKey = DateUtils.todayKey()
-        val weekKeys = DateUtils.recentDaysKeys(7, todayKey)
-        val weekSummaries = weekKeys.map { key ->
-            val count = byDate[key]?.completedIds()?.count { it in activeIds } ?: 0
-            WeekDaySummary(
-                dateKey = key,
-                dayShort = DateUtils.dayShortLabel(key),
-                dayNumber = DateUtils.dayNumberLabel(key),
-                completedCount = count,
-                totalCount = habits.size,
-                isToday = key == todayKey,
-                isSelected = key == dateKey,
-            )
-        }
+        val todayCalDow = Calendar.getInstance().get(Calendar.DAY_OF_WEEK)
+        val activeTasks = tasks.filter { !it.task.isCompleted }
 
-        val habitItems = habits.map { habit ->
-            HabitDayItem(
-                habit = habit,
-                isDone = habit.id in completedForSelected,
-                currentStreak = calculateStreakForHabit(habit.id, byDate, todayKey),
-            )
-        }
-
-        val urgentTasks = tasks
-            .filter { !it.task.isCompleted && it.task.deadlineEpochMillis != null }
-            .filter {
-                val urgency = DateUtils.describeDeadline(
-                    it.task.deadlineEpochMillis,
-                    it.task.hasDeadlineTime,
-                    false,
-                ).urgency
-                urgency == DateUtils.DeadlineUrgency.OVERDUE || urgency == DateUtils.DeadlineUrgency.TODAY
+        // Only incomplete tasks/PR with deadline <= H-2 (overdue, today, tomorrow, or 2 days ahead)
+        val dueH2Tasks = activeTasks
+            .filter { it.task.deadlineEpochMillis != null }
+            .filter { item ->
+                val dlKey = DateUtils.epochToDateKey(item.task.deadlineEpochMillis!!)
+                DateUtils.daysBetween(todayKey, dlKey) <= 2
             }
             .sortedBy { it.task.deadlineEpochMillis }
 
         TodayUiState(
-            selectedDateKey = dateKey,
-            weekDays = weekSummaries,
-            habits = habitItems,
-            completedCount = completedForSelected.size,
-            totalCount = habits.size,
-            mood = selectedCheckin?.moodEnum(),
-            urgentTasksCount = urgentTasks.size,
-            nextUrgentTask = urgentTasks.firstOrNull(),
-            hasJournalForSelectedDay = journals.any { it.dateKey == dateKey },
+            todayKey = todayKey,
+            todayCalendarDayOfWeek = todayCalDow,
+            activeTasksCount = activeTasks.size,
+            dueWithin2DaysTasks = dueH2Tasks,
+            scheduleSlots = slots,
+            dayMetaMap = metas.associateBy { it.dayOfWeek },
+            exams = examList,
+            subjects = subjectList,
         )
     }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), TodayUiState())
@@ -296,88 +255,107 @@ class JejakViewModel(
     }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), TasksUiState())
 
-    val journalState: StateFlow<JournalUiState> = combine(
-        repository.journalEntries,
-        journalSearch,
-        journalMoodFilter,
-        checkinMapFlow,
-    ) { entries, query, mood, checkins ->
-        val q = query.trim().lowercase()
-        val filtered = entries.filter { entry ->
-            val matchesMood = mood == null || entry.moodKey == mood.key
-            val matchesQuery = q.isEmpty() ||
-                entry.title.lowercase().contains(q) ||
-                entry.body.lowercase().contains(q) ||
-                entry.dateKey.contains(q)
-            matchesMood && matchesQuery
-        }
-        val habitCounts = checkins.associate { it.dateKey to it.completedIds().size }
-        JournalUiState(
-            allEntries = entries,
-            filteredEntries = filtered,
-            searchQuery = query,
-            moodFilter = mood,
-            habitCountByDate = habitCounts,
+
+    val scheduleState: StateFlow<ScheduleUiState> = combine(
+        selectedScheduleDay,
+        repository.scheduleSlots,
+        repository.dayScheduleMeta,
+        repository.attendanceRecords,
+        combine(repository.exams, repository.subjects) { e, s -> e to s },
+    ) { selectedDay, slots, metas, attendances, (examList, subjectList) ->
+        val weekDates = currentWeekDateKeys()
+        val today = DateUtils.todayKey()
+        val todayDow = currentSchoolDayOfWeek()
+        val attMap = attendances.mapNotNull { rec ->
+            rec.statusEnum()?.let { rec.dateKey to it }
+        }.toMap()
+        ScheduleUiState(
+            selectedDayOfWeek = selectedDay,
+            weekDates = weekDates,
+            allSlots = slots,
+            slotsForSelectedDay = slots.filter { it.dayOfWeek == selectedDay },
+            dayMetaMap = metas.associateBy { it.dayOfWeek },
+            attendanceMap = attMap,
+            exams = examList,
+            subjects = subjectList,
+            todayKey = today,
+            todayDayOfWeek = todayDow,
         )
     }.flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), JournalUiState())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ScheduleUiState())
 
-    val insightsState: StateFlow<InsightsUiState> = combine(
-        repository.activeHabits,
-        checkinMapFlow,
-        repository.journalEntries,
-        repository.tasksWithMembers,
-    ) { habits, checkins, journals, tasks ->
-        val byDate = checkins.associateBy { it.dateKey }
-        val activeIds = habits.map { it.id }.toSet()
-        val today = DateUtils.todayKey()
+    // Schedule (Jadwal)
+    fun selectScheduleDay(dayOfWeek: Int) {
+        selectedScheduleDay.value = dayOfWeek.coerceIn(1, 6)
+    }
 
-        val last30Keys = DateUtils.recentDaysKeys(30, today)
-        val totalSlots = habits.size * 30
-        val completedSlots = if (habits.isEmpty()) 0 else {
-            last30Keys.sumOf { key -> byDate[key]?.completedIds()?.count { it in activeIds } ?: 0 }
-        }
-        val consistencyPct = if (totalSlots == 0) 0 else ((completedSlots * 100f) / totalSlots).toInt().coerceIn(0, 100)
-
-        val breakdown = habits.map { habit ->
-            val count30 = last30Keys.count { key -> byDate[key]?.completedIds()?.contains(habit.id) == true }
-            val best = calculateBestStreakForHabit(habit.id, byDate)
-            HabitBreakdownItem(
-                habit = habit,
-                completedIn30Days = count30,
-                rate = (count30 / 30f).coerceIn(0f, 1f),
-                streak = best,
+    fun saveScheduleSlot(
+        id: Long = 0L,
+        dayOfWeek: Int,
+        isBreak: Boolean,
+        subjectId: Long?,
+        customTitle: String,
+        startMinutes: Int,
+        endMinutes: Int,
+        booksNote: String,
+    ) {
+        viewModelScope.launch {
+            repository.saveScheduleSlot(
+                id = id,
+                dayOfWeek = dayOfWeek,
+                isBreak = isBreak,
+                subjectId = subjectId,
+                customTitle = customTitle,
+                startMinutes = startMinutes,
+                endMinutes = endMinutes,
+                booksNote = booksNote,
             )
         }
-        val overallBestStreak = breakdown.maxOfOrNull { it.streak } ?: 0
+    }
 
-        val totalDays = 12 * 7
-        val heatKeys = DateUtils.recentDaysKeys(totalDays, today)
-        val heatmapWeeks = heatKeys.chunked(7).map { week ->
-            week.map { key ->
-                val count = byDate[key]?.completedIds()?.count { it in activeIds } ?: 0
-                val ratio = if (habits.isEmpty()) 0f else (count.toFloat() / habits.size).coerceIn(0f, 1f)
-                HeatmapDay(
-                    dateKey = key,
-                    completedCount = count,
-                    totalActiveHabits = habits.size,
-                    ratio = ratio,
-                    isFuture = key > today,
-                )
-            }
+    fun deleteScheduleSlot(slotId: Long) {
+        viewModelScope.launch { repository.deleteScheduleSlot(slotId) }
+    }
+
+    fun saveDayUniform(dayOfWeek: Int, uniform: String) {
+        viewModelScope.launch { repository.saveDayUniform(dayOfWeek, uniform) }
+    }
+
+    fun saveDayPiket(dayOfWeek: Int, piket: String) {
+        viewModelScope.launch { repository.saveDayPiket(dayOfWeek, piket) }
+    }
+
+    fun saveDayKas(dayOfWeek: Int, amount: Int) {
+        viewModelScope.launch { repository.saveDayKas(dayOfWeek, amount) }
+    }
+
+    fun toggleAttendance(dateKey: String, status: AttendanceStatus) {
+        viewModelScope.launch { repository.toggleAttendance(dateKey, status) }
+    }
+
+    fun saveExam(
+        id: Long = 0L,
+        subjectId: Long?,
+        title: String,
+        dateKey: String,
+        startMinutes: Int,
+        roomOrNote: String,
+    ) {
+        viewModelScope.launch {
+            repository.saveExam(
+                id = id,
+                subjectId = subjectId,
+                title = title,
+                dateKey = dateKey,
+                startMinutes = startMinutes,
+                roomOrNote = roomOrNote,
+            )
         }
+    }
 
-        InsightsUiState(
-            consistency30DaysPercent = consistencyPct,
-            bestStreakDays = overallBestStreak,
-            totalJournalEntries = journals.size,
-            completedTasksTotal = tasks.count { it.task.isCompleted },
-            activeTasksTotal = tasks.count { !it.task.isCompleted },
-            heatmapWeeks = heatmapWeeks,
-            habitBreakdown = breakdown,
-        )
-    }.flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), InsightsUiState())
+    fun deleteExam(examId: Long) {
+        viewModelScope.launch { repository.deleteExam(examId) }
+    }
 
     // Theme
     fun toggleTheme() {
@@ -386,43 +364,6 @@ class JejakViewModel(
 
     fun setDarkMode(dark: Boolean) {
         viewModelScope.launch { themePreferences.setDarkMode(dark) }
-    }
-
-    // Habits
-    fun selectDate(dateKey: String) {
-        selectedDateKey.value = dateKey
-    }
-
-    fun toggleHabitDone(habitId: Long, dateKey: String = selectedDateKey.value) {
-        viewModelScope.launch { repository.toggleHabitForDate(habitId, dateKey) }
-    }
-
-    fun selectMoodForSelectedDate(mood: MoodType) {
-        viewModelScope.launch { repository.setMoodForDate(selectedDateKey.value, mood) }
-    }
-
-    fun saveHabit(
-        id: Long,
-        title: String,
-        note: String,
-        category: HabitCategory,
-        targetDaysPerWeek: Int,
-        archived: Boolean = false,
-    ) {
-        viewModelScope.launch {
-            val nextOrder = if (id == 0L) allHabits.value.size else {
-                allHabits.value.firstOrNull { it.id == id }?.sortOrder ?: 0
-            }
-            repository.saveHabit(id, title, note, category, targetDaysPerWeek, archived, nextOrder)
-        }
-    }
-
-    fun toggleArchiveHabit(habit: HabitEntity) {
-        viewModelScope.launch { repository.toggleArchiveHabit(habit) }
-    }
-
-    fun deleteHabit(habitId: Long) {
-        viewModelScope.launch { repository.deleteHabit(habitId) }
     }
 
     // Tasks + Subjects + Deadline Notification Scheduling
@@ -534,36 +475,7 @@ class JejakViewModel(
         }
     }
 
-    // Focus Mode / App Blocker
-    fun setFocusDuration(minutes: Int) {
-        viewModelScope.launch { focusPreferences.setDurationMinutes(minutes) }
-    }
-
-    fun startFocusSession() {
-        viewModelScope.launch {
-            val mins = focusConfig.value.durationMinutes
-            focusPreferences.startSession(mins)
-            runCatching { FocusMonitorService.start(appContext) }
-                .onFailure { Log.e(TAG, "Failed to start FocusMonitorService", it) }
-        }
-    }
-
-    fun stopFocusSession() {
-        viewModelScope.launch {
-            focusPreferences.stopSession()
-            FocusMonitorService.stop(appContext)
-        }
-    }
-
-    fun toggleBlockedApp(packageName: String) {
-        viewModelScope.launch { focusPreferences.toggleBlockedPackage(packageName) }
-    }
-
-    fun addCustomBlockedPackage(packageName: String) {
-        viewModelScope.launch { focusPreferences.addBlockedPackage(packageName) }
-    }
-
-    // AI Task Assistant (Task CRUD + Multimodal Photo Solver)
+    // AI Task Assistant (Task CRUD + Schedule CRUD + Multimodal Photo Solver)
     fun attachTaskToAssistant(taskId: Long) {
         _attachedAssistantTaskId.value = taskId
     }
@@ -640,6 +552,16 @@ class JejakViewModel(
         _isAssistantLoading.value = true
 
         viewModelScope.launch {
+            if (!ensureFirebaseInitialized(appContext)) {
+                _chatMessages.value = _chatMessages.value + AssistantChatMessage(
+                    isUser = false,
+                    text = lastFirebaseInitError
+                        ?: "Konfigurasi Firebase belum aktif di APK ini. Pastikan app/google-services.json disertakan saat build.",
+                    isError = true,
+                )
+                _isAssistantLoading.value = false
+                return@launch
+            }
             try {
                 val bitmap = TaskPhotoStorage.decodeBitmap(linkedTask?.task?.photoPath, maxDimension = 1280)
                 val quiz = try {
@@ -709,12 +631,40 @@ class JejakViewModel(
         _isAssistantLoading.value = true
 
         viewModelScope.launch {
+            if (!ensureFirebaseInitialized(appContext)) {
+                _chatMessages.value = _chatMessages.value + AssistantChatMessage(
+                    isUser = false,
+                    text = lastFirebaseInitError
+                        ?: "Konfigurasi Firebase belum aktif di APK ini. Pastikan app/google-services.json disertakan saat build.",
+                    isError = true,
+                )
+                _isAssistantLoading.value = false
+                return@launch
+            }
             try {
-                val displayTasks = tasksState.value.filteredTasks.ifEmpty { tasksState.value.allTasks }
-                val allTasks = tasksState.value.allTasks
-                val subjectsById = subjects.value.associate { it.id to it.name }
+                val allTasks = repository.tasksWithMembers.first()
+                val displayTasks = tasksState.value.filteredTasks.ifEmpty { allTasks }
+                val liveSubjects = repository.subjects.first().toMutableList()
+                val subjectsById = liveSubjects.associate { it.id to it.name }.toMutableMap()
+                val liveSlots = repository.scheduleSlots.first()
+                val liveMeta = repository.dayScheduleMeta.first()
+                val liveAttendance = repository.attendanceRecords.first()
+                val liveExams = repository.exams.first()
+                val scheduleContext = ScheduleAssistantContext(
+                    selectedDayOfWeek = selectedScheduleDay.value,
+                    weekDates = currentWeekDateKeys(),
+                    slots = liveSlots,
+                    dayMetaMap = liveMeta.associateBy { it.dayOfWeek },
+                    attendanceMap = liveAttendance.mapNotNull { rec ->
+                        rec.statusEnum()?.let { rec.dateKey to it }
+                    }.toMap(),
+                    exams = liveExams,
+                    todayKey = DateUtils.todayKey(),
+                )
 
                 val isDirectQuizRequest = linkedTask != null && QUIZ_INTENT_REGEX.containsMatchIn(effectivePrompt)
+                val isScheduleFromPhotoRequest = linkedTask == null && effectivePhotoPath != null &&
+                    SCHEDULE_PHOTO_EDIT_REGEX.containsMatchIn(effectivePrompt)
                 if (isDirectQuizRequest) {
                     val refNum = TASK_NUMBER_REF_REGEX.find(effectivePrompt)?.groupValues?.getOrNull(1)?.toIntOrNull()
                     val quizTask = if (refNum != null && refNum >= 1) {
@@ -750,7 +700,7 @@ class JejakViewModel(
                         quiz = quiz,
                     )
                     _activeQuizId.value = quiz.id
-                } else if (linkedTask != null || effectivePhotoPath != null) {
+                } else if (!isScheduleFromPhotoRequest && (linkedTask != null || effectivePhotoPath != null)) {
                     val subjectName = linkedTask?.task?.subjectId?.let { subjectsById[it] }
                     val bitmap = TaskPhotoStorage.decodeBitmap(effectivePhotoPath, maxDimension = 1280)
                     val streamingMsgId = System.nanoTime()
@@ -763,6 +713,8 @@ class JejakViewModel(
                             subjectName = subjectName,
                             photoBitmap = bitmap,
                             historySummary = historySummary,
+                            scheduleContext = scheduleContext,
+                            subjectsById = subjectsById,
                             onPartialText = { partial ->
                                 if (!bubbleInserted) {
                                     bubbleInserted = true
@@ -789,12 +741,21 @@ class JejakViewModel(
                         )
                     }
                 } else {
-                    val result = assistantEngine.processUserMessage(
-                        userMessage = effectivePrompt,
-                        currentTasks = displayTasks,
-                        historySummary = historySummary,
-                        subjectsById = subjectsById,
-                    )
+                    val scheduleBitmap = if (isScheduleFromPhotoRequest) {
+                        TaskPhotoStorage.decodeBitmap(effectivePhotoPath, maxDimension = 1280)
+                    } else null
+                    val result = try {
+                        assistantEngine.processUserMessage(
+                            userMessage = effectivePrompt,
+                            currentTasks = displayTasks,
+                            historySummary = historySummary,
+                            subjectsById = subjectsById,
+                            scheduleContext = scheduleContext,
+                            photoBitmap = scheduleBitmap,
+                        )
+                    } finally {
+                        scheduleBitmap?.recycle()
+                    }
 
                     val executedSummaries = mutableListOf<String>()
                     var createdQuiz: TaskQuiz? = null
@@ -948,6 +909,195 @@ class JejakViewModel(
                                 quizTaskTitle = quizTask?.task?.title
                                 _activeQuizId.value = quiz.id
                             }
+                            AssistantActionType.SCHEDULE_ADD_SLOT -> {
+                                val dow = (action.dayOfWeek ?: scheduleContext.selectedDayOfWeek).coerceIn(1, 6)
+                                val isBreak = action.isBreak == true
+                                val startMin = TaskAssistantEngine.parseTimeToMinutes(action.startTime) ?: (7 * 60)
+                                val endMin = TaskAssistantEngine.parseTimeToMinutes(action.endTime)
+                                    ?.takeIf { it > startMin }
+                                    ?: (startMin + if (isBreak) 20 else 90).coerceAtMost(23 * 60 + 59)
+                                val subjectId = if (isBreak) null else {
+                                    resolveOrCreateSubjectId(
+                                        rawName = action.subjectName ?: action.title.takeIf { it.isNotBlank() },
+                                        liveSubjects = liveSubjects,
+                                        subjectsById = subjectsById,
+                                    )
+                                }
+                                val label = if (isBreak) {
+                                    action.title.ifBlank { "Istirahat" }
+                                } else {
+                                    subjectId?.let { subjectsById[it] } ?: action.title.ifBlank { "Pelajaran" }
+                                }
+                                repository.saveScheduleSlot(
+                                    dayOfWeek = dow,
+                                    isBreak = isBreak,
+                                    subjectId = subjectId,
+                                    customTitle = if (isBreak) label else action.title,
+                                    startMinutes = startMin,
+                                    endMinutes = endMin,
+                                    booksNote = if (isBreak) "" else action.booksNote.orEmpty(),
+                                )
+                                selectedScheduleDay.value = dow
+                                executedSummaries.add(
+                                    "Jadwal ditambah: $label · ${schoolDayFullName(dow)} ${formatMinutesDot(startMin)}–${formatMinutesDot(endMin)}",
+                                )
+                            }
+                            AssistantActionType.SCHEDULE_UPDATE_SLOT -> {
+                                val target = liveSlots.firstOrNull { it.id == action.targetSlotId }
+                                if (target != null) {
+                                    val nextDow = (action.dayOfWeek ?: target.dayOfWeek).coerceIn(1, 6)
+                                    val nextIsBreak = action.isBreak ?: target.isBreak
+                                    val nextStart = TaskAssistantEngine.parseTimeToMinutes(action.startTime) ?: target.startMinutes
+                                    val parsedEnd = TaskAssistantEngine.parseTimeToMinutes(action.endTime)
+                                    val duration = (target.endMinutes - target.startMinutes).coerceAtLeast(15)
+                                    val nextEnd = when {
+                                        parsedEnd != null && parsedEnd > nextStart -> parsedEnd
+                                        action.startTime != null && parsedEnd == null -> (nextStart + duration).coerceAtMost(24 * 60)
+                                        target.endMinutes > nextStart -> target.endMinutes
+                                        else -> (nextStart + duration).coerceAtMost(24 * 60)
+                                    }
+                                    val nextSubjectId = if (nextIsBreak) null else {
+                                        val requestedSubj = action.subjectName
+                                        if (!requestedSubj.isNullOrBlank()) {
+                                            resolveOrCreateSubjectId(requestedSubj, liveSubjects, subjectsById)
+                                        } else {
+                                            target.subjectId
+                                        }
+                                    }
+                                    val nextTitle = if (nextIsBreak) {
+                                        action.title.ifBlank { target.customTitle.ifBlank { "Istirahat" } }
+                                    } else {
+                                        action.title.ifBlank { target.customTitle }
+                                    }
+                                    val nextBooks = if (nextIsBreak) "" else (action.booksNote ?: target.booksNote)
+                                    repository.saveScheduleSlot(
+                                        id = target.id,
+                                        dayOfWeek = nextDow,
+                                        isBreak = nextIsBreak,
+                                        subjectId = nextSubjectId,
+                                        customTitle = nextTitle,
+                                        startMinutes = nextStart,
+                                        endMinutes = nextEnd,
+                                        booksNote = nextBooks,
+                                    )
+                                    val label = if (nextIsBreak) nextTitle else {
+                                        nextSubjectId?.let { subjectsById[it] } ?: nextTitle.ifBlank { "Pelajaran" }
+                                    }
+                                    selectedScheduleDay.value = nextDow
+                                    executedSummaries.add(
+                                        "Jadwal diubah: $label · ${schoolDayFullName(nextDow)} ${formatMinutesDot(nextStart)}–${formatMinutesDot(nextEnd)}",
+                                    )
+                                }
+                            }
+                            AssistantActionType.SCHEDULE_DELETE_SLOT -> {
+                                val target = liveSlots.firstOrNull { it.id == action.targetSlotId }
+                                if (target != null) {
+                                    repository.deleteScheduleSlot(target.id)
+                                    val label = if (target.isBreak) {
+                                        target.customTitle.ifBlank { "Istirahat" }
+                                    } else {
+                                        target.subjectId?.let { subjectsById[it] } ?: target.customTitle.ifBlank { "Pelajaran" }
+                                    }
+                                    selectedScheduleDay.value = target.dayOfWeek
+                                    executedSummaries.add(
+                                        "Jadwal dihapus: $label · ${schoolDayFullName(target.dayOfWeek)} ${formatMinutesDot(target.startMinutes)}",
+                                    )
+                                }
+                            }
+                            AssistantActionType.SCHEDULE_SET_UNIFORM -> {
+                                val dow = (action.dayOfWeek ?: scheduleContext.selectedDayOfWeek).coerceIn(1, 6)
+                                val uniformVal = action.uniform.orEmpty().trim()
+                                repository.saveDayUniform(dow, uniformVal)
+                                selectedScheduleDay.value = dow
+                                executedSummaries.add(
+                                    if (uniformVal.isNotEmpty()) "Seragam ${schoolDayFullName(dow)}: $uniformVal"
+                                    else "Seragam ${schoolDayFullName(dow)} dihapus",
+                                )
+                            }
+                            AssistantActionType.SCHEDULE_SET_PIKET -> {
+                                val dow = (action.dayOfWeek ?: scheduleContext.selectedDayOfWeek).coerceIn(1, 6)
+                                val piketVal = action.piket.orEmpty().trim()
+                                repository.saveDayPiket(dow, piketVal)
+                                selectedScheduleDay.value = dow
+                                executedSummaries.add(
+                                    if (piketVal.isNotEmpty()) "Piket ${schoolDayFullName(dow)}: $piketVal"
+                                    else "Piket ${schoolDayFullName(dow)} dihapus",
+                                )
+                            }
+                            AssistantActionType.SCHEDULE_SET_KAS -> {
+                                val dow = (action.dayOfWeek ?: scheduleContext.selectedDayOfWeek).coerceIn(1, 6)
+                                val amount = (action.kasAmount ?: 0).coerceAtLeast(0)
+                                repository.saveDayKas(dow, amount)
+                                selectedScheduleDay.value = dow
+                                executedSummaries.add(
+                                    if (amount > 0) "Uang kas ${schoolDayFullName(dow)}: ${formatRupiah(amount)}"
+                                    else "Uang kas ${schoolDayFullName(dow)} dihapus",
+                                )
+                            }
+                            AssistantActionType.SCHEDULE_SET_ATTENDANCE -> {
+                                val rawStatus = action.attendanceStatus?.trim()?.uppercase()
+                                val status = AttendanceStatus.entries.firstOrNull { it.name == rawStatus }
+                                val dateKey = action.examDate?.takeIf { DATE_KEY_REGEX.matches(it) }
+                                    ?: action.dayOfWeek?.let { scheduleContext.weekDates[it] }
+                                    ?: scheduleContext.todayKey
+                                if (status != null) {
+                                    repository.setAttendance(dateKey, status)
+                                    val dateLabel = if (dateKey == scheduleContext.todayKey) "hari ini" else DateUtils.dayMonthShortLabel(dateKey)
+                                    executedSummaries.add("Kehadiran $dateLabel: ${status.label}")
+                                }
+                            }
+                            AssistantActionType.EXAM_ADD -> {
+                                val examTitle = action.title.ifBlank { action.subjectName.orEmpty().ifBlank { "Ujian" } }
+                                val examDate = action.examDate?.takeIf { DATE_KEY_REGEX.matches(it) }
+                                    ?: action.deadlineIso?.take(10)?.takeIf { DATE_KEY_REGEX.matches(it) }
+                                    ?: scheduleContext.todayKey
+                                val startMin = TaskAssistantEngine.parseTimeToMinutes(action.startTime) ?: (7 * 60 + 30)
+                                val subjectId = resolveOrCreateSubjectId(action.subjectName, liveSubjects, subjectsById)
+                                val savedId = repository.saveExam(
+                                    subjectId = subjectId,
+                                    title = examTitle,
+                                    dateKey = examDate,
+                                    startMinutes = startMin,
+                                    roomOrNote = action.roomOrNote.orEmpty(),
+                                )
+                                if (savedId != 0L) {
+                                    executedSummaries.add(
+                                        "Ujian ditambah: $examTitle · ${DateUtils.dayMonthShortLabel(examDate)} ${formatMinutesDot(startMin)}",
+                                    )
+                                }
+                            }
+                            AssistantActionType.EXAM_UPDATE -> {
+                                val target = liveExams.firstOrNull { it.id == action.targetExamId }
+                                if (target != null) {
+                                    val nextTitle = action.title.ifBlank { target.title }
+                                    val nextDate = action.examDate?.takeIf { DATE_KEY_REGEX.matches(it) } ?: target.dateKey
+                                    val nextStart = TaskAssistantEngine.parseTimeToMinutes(action.startTime) ?: target.startMinutes
+                                    val nextSubjectId = if (!action.subjectName.isNullOrBlank()) {
+                                        resolveOrCreateSubjectId(action.subjectName, liveSubjects, subjectsById)
+                                    } else {
+                                        target.subjectId
+                                    }
+                                    val nextRoom = action.roomOrNote ?: target.roomOrNote
+                                    repository.saveExam(
+                                        id = target.id,
+                                        subjectId = nextSubjectId,
+                                        title = nextTitle,
+                                        dateKey = nextDate,
+                                        startMinutes = nextStart,
+                                        roomOrNote = nextRoom,
+                                    )
+                                    executedSummaries.add(
+                                        "Ujian diubah: $nextTitle · ${DateUtils.dayMonthShortLabel(nextDate)} ${formatMinutesDot(nextStart)}",
+                                    )
+                                }
+                            }
+                            AssistantActionType.EXAM_DELETE -> {
+                                val target = liveExams.firstOrNull { it.id == action.targetExamId }
+                                if (target != null) {
+                                    repository.deleteExam(target.id)
+                                    executedSummaries.add("Ujian dihapus: ${target.title}")
+                                }
+                            }
                             AssistantActionType.NONE -> Unit
                         }
                     }
@@ -988,38 +1138,6 @@ class JejakViewModel(
         }
     }
 
-    // Journals
-    fun updateJournalSearch(query: String) {
-        journalSearch.value = query
-    }
-
-    fun toggleJournalMoodFilter(mood: MoodType) {
-        journalMoodFilter.value = if (journalMoodFilter.value == mood) null else mood
-    }
-
-    fun saveJournal(
-        id: Long,
-        dateKey: String,
-        title: String,
-        body: String,
-        mood: MoodType?,
-        promptUsed: String,
-        createdAt: Long = System.currentTimeMillis(),
-        onSaved: () -> Unit = {},
-    ) {
-        viewModelScope.launch {
-            repository.saveJournal(id, dateKey, title, body, mood, promptUsed, createdAt)
-            onSaved()
-        }
-    }
-
-    fun deleteJournal(entryId: Long, onDeleted: () -> Unit = {}) {
-        viewModelScope.launch {
-            repository.deleteJournal(entryId)
-            onDeleted()
-        }
-    }
-
     private fun resolveTaskById(
         targetTaskId: Long,
         displayTasks: List<TaskWithMembers>,
@@ -1030,47 +1148,53 @@ class JejakViewModel(
             ?: allTasks.firstOrNull { it.task.id == targetTaskId }
     }
 
-    private fun calculateStreakForHabit(
-        habitId: Long,
-        byDate: Map<String, DailyCheckinEntity>,
-        todayKey: String,
-    ): Int {
-        var cursor = if (byDate[todayKey]?.completedIds()?.contains(habitId) == true) {
-            todayKey
-        } else {
-            DateUtils.addDaysToKey(todayKey, -1)
+    private suspend fun resolveOrCreateSubjectId(
+        rawName: String?,
+        liveSubjects: MutableList<SubjectEntity>,
+        subjectsById: MutableMap<Long, String>,
+    ): Long? {
+        val cleaned = rawName?.trim().orEmpty()
+        if (cleaned.isEmpty()) return null
+        val aliasMap = mapOf(
+            "mtk" to "Matematika",
+            "math" to "Matematika",
+            "b. indo" to "Bahasa Indonesia",
+            "b indo" to "Bahasa Indonesia",
+            "bindo" to "Bahasa Indonesia",
+            "indonesia" to "Bahasa Indonesia",
+            "b. ing" to "Bahasa Inggris",
+            "b ing" to "Bahasa Inggris",
+            "bing" to "Bahasa Inggris",
+            "inggris" to "Bahasa Inggris",
+            "pjok" to "Penjasorkes",
+            "olahraga" to "Penjasorkes",
+            "penjas" to "Penjasorkes",
+            "agama" to "Pendidikan Agama",
+            "pai" to "Pendidikan Agama",
+            "pkn" to "PPKn",
+            "ppkn" to "PPKn",
+            "tik" to "Informatika",
+            "komputer" to "Informatika",
+            "senbud" to "Seni Budaya",
+        )
+        val canonical = aliasMap[cleaned.lowercase()] ?: cleaned
+        val matched = liveSubjects.firstOrNull {
+            it.name.equals(canonical, ignoreCase = true) ||
+                it.name.equals(cleaned, ignoreCase = true)
+        } ?: liveSubjects.firstOrNull {
+            it.name.contains(canonical, ignoreCase = true) ||
+                canonical.contains(it.name, ignoreCase = true)
         }
-        var streak = 0
-        repeat(365) {
-            if (byDate[cursor]?.completedIds()?.contains(habitId) == true) {
-                streak++
-                cursor = DateUtils.addDaysToKey(cursor, -1)
-            } else {
-                return streak
-            }
-        }
-        return streak
-    }
+        if (matched != null) return matched.id
 
-    private fun calculateBestStreakForHabit(
-        habitId: Long,
-        byDate: Map<String, DailyCheckinEntity>,
-    ): Int {
-        val doneDates = byDate.values
-            .filter { it.completedIds().contains(habitId) }
-            .map { it.dateKey }
-            .sorted()
-        if (doneDates.isEmpty()) return 0
-        var best = 1
-        var current = 1
-        for (i in 1 until doneDates.size) {
-            if (DateUtils.daysBetween(doneDates[i - 1], doneDates[i]) == 1) {
-                current++
-                if (current > best) best = current
-            } else {
-                current = 1
-            }
+        val swatch = SubjectPalette.swatches[liveSubjects.size % SubjectPalette.swatches.size]
+        val newId = repository.addSubject(canonical, swatch)
+        if (newId != 0L) {
+            val entity = SubjectEntity(id = newId, name = canonical, colorHex = swatch, isDefault = false, sortOrder = liveSubjects.size)
+            liveSubjects.add(entity)
+            subjectsById[newId] = canonical
+            return newId
         }
-        return best
+        return null
     }
 }

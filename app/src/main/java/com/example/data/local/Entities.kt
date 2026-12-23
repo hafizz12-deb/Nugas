@@ -171,3 +171,57 @@ data class JournalEntryEntity(
 ) {
     fun moodEnum(): MoodType? = MoodType.fromKey(moodKey)
 }
+
+enum class AttendanceStatus(val key: String, val label: String) {
+    HADIR("hadir", "Hadir"),
+    IZIN("izin", "Izin"),
+    SAKIT("sakit", "Sakit"),
+    ALPA("alpa", "Alpa");
+
+    companion object {
+        fun fromKey(key: String?): AttendanceStatus? = entries.firstOrNull { it.key == key }
+    }
+}
+
+@Entity(tableName = "schedule_slots")
+data class ScheduleSlotEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val dayOfWeek: Int, // 1 = Senin .. 6 = Sabtu
+    val isBreak: Boolean = false,
+    val subjectId: Long? = null,
+    val customTitle: String = "",
+    val startMinutes: Int, // minutes from midnight
+    val endMinutes: Int,
+    val booksNote: String = "",
+) {
+    fun booksList(): List<String> =
+        booksNote.lines().map { it.trim() }.filter { it.isNotEmpty() }
+}
+
+@Entity(tableName = "day_schedule_meta")
+data class DayScheduleMetaEntity(
+    @PrimaryKey val dayOfWeek: Int, // 1 = Senin .. 6 = Sabtu
+    val uniform: String = "",
+    val piket: String = "",
+    val kasAmount: Int = 0,
+)
+
+@Entity(tableName = "attendance_records")
+data class AttendanceEntity(
+    @PrimaryKey val dateKey: String,
+    val statusKey: String,
+    val updatedAt: Long = System.currentTimeMillis(),
+) {
+    fun statusEnum(): AttendanceStatus? = AttendanceStatus.fromKey(statusKey)
+}
+
+@Entity(tableName = "exams")
+data class ExamEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val subjectId: Long? = null,
+    val title: String,
+    val dateKey: String,
+    val startMinutes: Int = 7 * 60 + 30,
+    val roomOrNote: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+)

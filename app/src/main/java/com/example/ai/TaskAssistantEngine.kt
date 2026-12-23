@@ -2,6 +2,10 @@ package com.example.ai
 
 import android.graphics.Bitmap
 import android.util.Log
+import com.example.data.local.AttendanceStatus
+import com.example.data.local.DayScheduleMetaEntity
+import com.example.data.local.ExamEntity
+import com.example.data.local.ScheduleSlotEntity
 import com.example.data.local.TaskWithMembers
 import com.example.util.DateUtils
 import com.google.firebase.Firebase
@@ -51,6 +55,16 @@ enum class AssistantActionType {
     UNCOMPLETE,
     DELETE,
     CREATE_QUIZ,
+    SCHEDULE_ADD_SLOT,
+    SCHEDULE_UPDATE_SLOT,
+    SCHEDULE_DELETE_SLOT,
+    SCHEDULE_SET_UNIFORM,
+    SCHEDULE_SET_PIKET,
+    SCHEDULE_SET_KAS,
+    SCHEDULE_SET_ATTENDANCE,
+    EXAM_ADD,
+    EXAM_UPDATE,
+    EXAM_DELETE,
     NONE;
 
     companion object {
@@ -58,6 +72,16 @@ enum class AssistantActionType {
             entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) } ?: NONE
     }
 }
+
+data class ScheduleAssistantContext(
+    val selectedDayOfWeek: Int = 1,
+    val weekDates: Map<Int, String> = emptyMap(),
+    val slots: List<ScheduleSlotEntity> = emptyList(),
+    val dayMetaMap: Map<Int, DayScheduleMetaEntity> = emptyMap(),
+    val attendanceMap: Map<String, AttendanceStatus> = emptyMap(),
+    val exams: List<ExamEntity> = emptyList(),
+    val todayKey: String = DateUtils.todayKey(),
+)
 
 data class AssistantTaskAction(
     val type: AssistantActionType,
@@ -69,6 +93,20 @@ data class AssistantTaskAction(
     val members: List<String> = emptyList(),
     val subjectName: String? = null,
     val questionCount: Int = 5,
+    // Schedule & Exam fields
+    val targetSlotId: Long = 0L,
+    val targetExamId: Long = 0L,
+    val dayOfWeek: Int? = null, // 1 = Senin .. 6 = Sabtu
+    val isBreak: Boolean? = null,
+    val startTime: String? = null, // HH:mm
+    val endTime: String? = null,   // HH:mm
+    val booksNote: String? = null,
+    val uniform: String? = null,
+    val piket: String? = null,
+    val kasAmount: Int? = null,
+    val attendanceStatus: String? = null, // HADIR/IZIN/SAKIT/ALPA
+    val examDate: String? = null,         // YYYY-MM-DD
+    val roomOrNote: String? = null,
 )
 
 data class AssistantResult(
@@ -101,24 +139,42 @@ class TaskAssistantEngine {
                 description = "Balasan singkat, hangat, dan jelas dalam Bahasa Indonesia.",
             ),
             "actions" to Schema.array(
-                description = "Daftar tindakan terhadap tugas lokal pengguna. Kosongkan jika pengguna hanya bertanya.",
+                description = "Daftar tindakan terhadap tugas, jadwal sekolah, seragam, piket, uang kas, kehadiran, atau ujian. Kosongkan jika pengguna hanya bertanya.",
                 items = Schema.obj(
                     properties = mapOf(
                         "type" to Schema.enumeration(
-                            values = listOf("CREATE", "UPDATE", "COMPLETE", "UNCOMPLETE", "DELETE", "CREATE_QUIZ", "NONE"),
-                            description = "Jenis tindakan tugas atau CREATE_QUIZ untuk membuat kuis/latihan soal",
+                            values = listOf(
+                                "CREATE",
+                                "UPDATE",
+                                "COMPLETE",
+                                "UNCOMPLETE",
+                                "DELETE",
+                                "CREATE_QUIZ",
+                                "SCHEDULE_ADD_SLOT",
+                                "SCHEDULE_UPDATE_SLOT",
+                                "SCHEDULE_DELETE_SLOT",
+                                "SCHEDULE_SET_UNIFORM",
+                                "SCHEDULE_SET_PIKET",
+                                "SCHEDULE_SET_KAS",
+                                "SCHEDULE_SET_ATTENDANCE",
+                                "EXAM_ADD",
+                                "EXAM_UPDATE",
+                                "EXAM_DELETE",
+                                "NONE",
+                            ),
+                            description = "Jenis tindakan tugas, kuis, jadwal pelajaran, meta harian (seragam/piket/kas/kehadiran), atau ujian",
                         ),
                         "targetTaskId" to Schema.integer(
                             description = "ID tugas yang sudah ada untuk UPDATE/COMPLETE/UNCOMPLETE/DELETE/CREATE_QUIZ (cocokkan nomor=01/02/03 dari daftar tugas), isi 0 untuk CREATE atau kuis topik bebas",
                         ),
                         "title" to Schema.string(
-                            description = "Judul tugas yang bersih dan ringkas, atau topik kuis untuk CREATE_QUIZ",
+                            description = "Judul tugas yang ringkas, nama kustom slot jadwal (mis. Istirahat / Upacara), judul ujian, atau topik kuis",
                         ),
                         "note" to Schema.string(
                             description = "Catatan opsional tugas atau fokus materi tambahan untuk CREATE_QUIZ",
                         ),
                         "deadlineIso" to Schema.string(
-                            description = "Tenggat waktu dalam format YYYY-MM-DD atau YYYY-MM-DDTHH:mm. Kosongkan string jika tanpa tenggat.",
+                            description = "Tenggat waktu tugas format YYYY-MM-DD atau YYYY-MM-DDTHH:mm. Kosongkan jika tanpa tenggat.",
                             nullable = true,
                         ),
                         "isGroup" to Schema.boolean(
@@ -129,15 +185,90 @@ class TaskAssistantEngine {
                             description = "Daftar nama anggota jika tugas kelompok",
                         ),
                         "subjectName" to Schema.string(
-                            description = "Nama mata pelajaran yang cocok (mis. Matematika, Fisika, Bahasa Indonesia), kosongkan jika tidak disebutkan",
+                            description = "Nama mata pelajaran yang cocok (mis. Matematika, Fisika, Bahasa Indonesia, PJOK)",
                             nullable = true,
                         ),
                         "questionCount" to Schema.integer(
                             description = "Jumlah soal untuk CREATE_QUIZ (3 sampai 8, default 5)",
                             nullable = true,
                         ),
+                        "targetSlotId" to Schema.integer(
+                            description = "slotId dari daftar jadwal untuk SCHEDULE_UPDATE_SLOT atau SCHEDULE_DELETE_SLOT",
+                            nullable = true,
+                        ),
+                        "targetExamId" to Schema.integer(
+                            description = "examId dari daftar ujian untuk EXAM_UPDATE atau EXAM_DELETE",
+                            nullable = true,
+                        ),
+                        "dayOfWeek" to Schema.integer(
+                            description = "Hari sekolah: 1=Senin, 2=Selasa, 3=Rabu, 4=Kamis, 5=Jumat, 6=Sabtu",
+                            nullable = true,
+                        ),
+                        "isBreak" to Schema.boolean(
+                            description = "true jika slot istirahat, false jika pelajaran",
+                            nullable = true,
+                        ),
+                        "startTime" to Schema.string(
+                            description = "Jam mulai format HH:mm (24 jam), mis. 07:00 atau 15:40",
+                            nullable = true,
+                        ),
+                        "endTime" to Schema.string(
+                            description = "Jam selesai format HH:mm (24 jam), mis. 08:30 atau 16:00",
+                            nullable = true,
+                        ),
+                        "booksNote" to Schema.string(
+                            description = "Daftar buku yang dibawa (pisahkan dengan baris baru \\n), kosongkan jika tidak ada",
+                            nullable = true,
+                        ),
+                        "uniform" to Schema.string(
+                            description = "Nama seragam hari tersebut (mis. Batik, Putih Abu-abu, Pramuka, Olahraga)",
+                            nullable = true,
+                        ),
+                        "piket" to Schema.string(
+                            description = "Tugas/daftar piket hari tersebut (kosongkan string jika ingin menghapus)",
+                            nullable = true,
+                        ),
+                        "kasAmount" to Schema.integer(
+                            description = "Nominal uang kas dalam Rupiah (angka bulat, mis. 5000; 0 jika ingin menghapus)",
+                            nullable = true,
+                        ),
+                        "attendanceStatus" to Schema.enumeration(
+                            values = listOf("HADIR", "IZIN", "SAKIT", "ALPA"),
+                            description = "Status kehadiran untuk tanggal tertentu",
+                            nullable = true,
+                        ),
+                        "examDate" to Schema.string(
+                            description = "Tanggal ujian atau tanggal kehadiran format YYYY-MM-DD",
+                            nullable = true,
+                        ),
+                        "roomOrNote" to Schema.string(
+                            description = "Ruangan atau catatan ujian (mis. Ruang 12, bawa kalkulator)",
+                            nullable = true,
+                        ),
                     ),
-                    optionalProperties = listOf("targetTaskId", "note", "deadlineIso", "isGroup", "members", "subjectName", "questionCount"),
+                    optionalProperties = listOf(
+                        "targetTaskId",
+                        "title",
+                        "note",
+                        "deadlineIso",
+                        "isGroup",
+                        "members",
+                        "subjectName",
+                        "questionCount",
+                        "targetSlotId",
+                        "targetExamId",
+                        "dayOfWeek",
+                        "isBreak",
+                        "startTime",
+                        "endTime",
+                        "booksNote",
+                        "uniform",
+                        "piket",
+                        "kasAmount",
+                        "attendanceStatus",
+                        "examDate",
+                        "roomOrNote",
+                    ),
                 ),
             ),
         ),
@@ -146,22 +277,35 @@ class TaskAssistantEngine {
     private val systemInstruction: Content = content {
         text(
             """
-            Kamu adalah Asisten Tugas & Belajar di aplikasi Nugas (Bahasa Indonesia).
-            Tugasmu adalah membantu pengguna mengelola daftar tugas lokal DAN membuat latihan soal/kuis otomatis dari pesan teks singkat.
+            Kamu adalah Asisten Tugas, Jadwal & Belajar di aplikasi Nugas (Bahasa Indonesia).
+            Kamu dapat mengelola daftar tugas lokal, mengelola JADWAL SEKOLAH mingguan (pelajaran, istirahat, buku yang dibawa, seragam, piket, uang kas, kehadiran, dan jadwal ujian), serta membuat latihan soal/kuis otomatis.
             Aturan penting:
             1. Selalu jawab dalam Bahasa Indonesia yang ramah, ringkas, dan natural.
-            2. Setiap tugas di daftar memiliki nomor urut tampilan (mis. nomor=01, nomor=02, nomor=03) yang SAMA dengan angka di halaman Tugas, serta id database.
-               Jika pengguna menyebut nomor seperti "tugas 03", "tugas 3", "nomor 03", "#3", "no. 3", atau "tugas ketiga", WAJIB cocokkan ke baris dengan nomor=03 dan isi targetTaskId dengan id database dari baris tersebut (BUKAN angka 3 jika id database berbeda!).
-            3. Gunakan tanggal & jam saat ini yang diberikan pada konteks untuk menghitung tenggat seperti "besok", "lusa", "Senin depan", "jam 8 malam", dll.
-            4. Format deadlineIso harus YYYY-MM-DD (jika tanpa jam) atau YYYY-MM-DDTHH:mm (format 24 jam, jika ada jam). Jika tidak disebutkan tenggatnya, isi null atau string kosong.
-            5. Jika pengguna menyebut beberapa orang atau kata "kelompok/grup/tim/bareng", set isGroup = true dan masukkan semua nama anggota ke array members.
-            6. Jika pengguna menyebut mata pelajaran (mis. "MTK", "Matematika", "Fisika", "B. Indo"), cocokkan nama mata pelajaran terbaik ke field subjectName (gunakan nama lengkap seperti "Matematika" atau "Bahasa Indonesia").
-            7. Untuk COMPLETE, UNCOMPLETE, UPDATE, atau DELETE, selalu cocokkan dengan ID tugas (targetTaskId) yang ada pada daftar tugas. Jika nomor/judul tidak ditemukan di daftar, jangan hapus sembarangan — jelaskan lewat reply dengan actions kosong.
-            8. Jika pengguna meminta membuat kuis atau latihan soal (kata kunci: "kuis", "quiz", "latihan soal", "buat soal", "tes", "ujian"), kembalikan action type = "CREATE_QUIZ":
-               - Jika menyebut tugas (baik lewat nomor seperti "03" maupun judul/mapel), isi targetTaskId dengan id tugas yang cocok dan title dengan judul/fokus materi.
-               - Jika menyebut topik bebas tanpa merujuk tugas tertentu (mis. "kuis MTK SPLDV"), isi targetTaskId = 0 dan title dengan topik materi tersebut.
-               - Isi questionCount dengan jumlah soal yang diminta (3..8, default 5).
-            9. Jika pengguna hanya meminta daftar tugas, jadwal, atau saran prioritas, kembalikan actions kosong dan rangkum dengan rapi di reply.
+            2. Setiap tugas di daftar memiliki nomor urut tampilan (nomor=01, 02, 03) yang SAMA dengan halaman Tugas, serta id database.
+               Jika pengguna menyebut "tugas 03", "tugas 3", "nomor 03", "#3", atau "tugas ketiga", WAJIB cocokkan ke baris nomor=03 dan isi targetTaskId dengan id database baris tersebut.
+            3. Gunakan tanggal & jam saat ini yang diberikan pada konteks untuk menghitung tenggat tugas, tanggal ujian, tanggal kehadiran, atau hari ("besok", "lusa", "Senin", dll).
+            4. Format deadlineIso harus YYYY-MM-DD atau YYYY-MM-DDTHH:mm (24 jam). Jika tanpa tenggat, isi null.
+            5. Untuk tugas kelompok (beberapa orang / kata "kelompok/grup/tim/bareng"), set isGroup = true dan isi array members.
+            6. Untuk mata pelajaran (mis. "MTK", "B. Indo", "B. Ing", "PJOK", "Agama", "PKN"), cocokkan ke nama resmi lengkap pada subjectName (mis. "Matematika", "Bahasa Indonesia", "Bahasa Inggris", "Penjasorkes", "Pendidikan Agama", "PPKn"). Jika pengguna menyebut mapel baru yang belum ada, tetap isi subjectName dengan rapi (mis. "Bahasa Jepang").
+            7. Untuk COMPLETE/UNCOMPLETE/UPDATE/DELETE tugas, selalu isi targetTaskId yang ada di daftar. Jika tidak ditemukan, jangan ubah sembarangan — jelaskan lewat reply dengan actions kosong.
+            8. Jika pengguna meminta membuat kuis atau latihan soal ("kuis", "quiz", "latihan soal", "buat soal", "tes"), kembalikan action type = "CREATE_QUIZ":
+               - Jika merujuk tugas, isi targetTaskId dengan id tugas yang cocok dan title dengan judul/materi.
+               - Jika topik bebas, isi targetTaskId = 0 dan title dengan topik tersebut.
+               - questionCount antara 3..8 (default 5).
+            9. PENGELOLAAN JADWAL SEKOLAH (Senin=1, Selasa=2, Rabu=3, Kamis=4, Jumat=5, Sabtu=6):
+               - Jika pengguna ingin MENAMBAH pelajaran atau istirahat (satu atau banyak sekaligus, termasuk dari foto papan jadwal), gunakan SCHEDULE_ADD_SLOT untuk tiap slot:
+                 * Isi dayOfWeek (1..6), isBreak (false=pelajaran, true=istirahat), startTime ("HH:mm"), endTime ("HH:mm").
+                 * Jika pelajaran: isi subjectName (dan opsional booksNote pisah baris \n).
+                 * Jika istirahat: set isBreak = true dan title (default "Istirahat").
+               - Jika pengguna ingin MENGUBAH pelajaran/istirahat yang sudah ada (geser jam, ganti mapel, pindah hari, ubah/tambah buku bawaan), cocokkan slotId dari daftar jadwal konteks dan gunakan SCHEDULE_UPDATE_SLOT dengan targetSlotId dan field yang berubah saja.
+               - Jika pengguna ingin MENGHAPUS pelajaran/istirahat tertentu, cocokkan slotId dan gunakan SCHEDULE_DELETE_SLOT.
+               - Untuk seragam: SCHEDULE_SET_UNIFORM (dayOfWeek, uniform).
+               - Untuk piket: SCHEDULE_SET_PIKET (dayOfWeek, piket).
+               - Untuk uang kas: SCHEDULE_SET_KAS (dayOfWeek, kasAmount dalam Rupiah integer).
+               - Untuk kehadiran: SCHEDULE_SET_ATTENDANCE (examDate = YYYY-MM-DD default hari ini, attendanceStatus = HADIR/IZIN/SAKIT/ALPA).
+               - Untuk jadwal ujian: EXAM_ADD (subjectName, title, examDate YYYY-MM-DD, startTime HH:mm, roomOrNote), EXAM_UPDATE (targetExamId + field yang berubah), EXAM_DELETE (targetExamId).
+               - Jika pengguna meminta menghapus/mengubah slot atau ujian tetapi ID-nya tidak ada di daftar jadwal, jangan menebak — jelaskan dengan ramah di reply.
+            10. Jika pengguna hanya BERTANYA soal jadwal, seragam, piket, kas, buku yang harus dibawa besok, atau ujian, kembalikan actions kosong dan jawab rapi di reply.
             """.trimIndent(),
         )
     }
@@ -318,16 +462,85 @@ class TaskAssistantEngine {
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
     }
 
+    private fun formatScheduleSnapshot(
+        scheduleContext: ScheduleAssistantContext?,
+        subjectsById: Map<Long, String>,
+    ): String {
+        if (scheduleContext == null) return ""
+        val dayNames = mapOf(
+            1 to "Senin",
+            2 to "Selasa",
+            3 to "Rabu",
+            4 to "Kamis",
+            5 to "Jumat",
+            6 to "Sabtu",
+        )
+        return buildString {
+            appendLine("Jadwal sekolah mingguan pengguna (hari aktif dipilih di layar Jadwal: ${dayNames[scheduleContext.selectedDayOfWeek] ?: "Senin"}, tanggal hari ini: ${scheduleContext.todayKey}):")
+            for (dow in 1..6) {
+                val dayLabel = dayNames[dow] ?: "Hari $dow"
+                val dateKey = scheduleContext.weekDates[dow].orEmpty()
+                val att = if (dateKey.isNotEmpty()) scheduleContext.attendanceMap[dateKey]?.label else null
+                val meta = scheduleContext.dayMetaMap[dow]
+                val slots = scheduleContext.slots.filter { it.dayOfWeek == dow }.sortedBy { it.startMinutes }
+
+                val metaParts = buildList {
+                    if (dateKey.isNotEmpty()) add("tgl=$dateKey")
+                    if (meta != null && meta.uniform.isNotBlank()) add("seragam=\"${meta.uniform}\"")
+                    if (meta != null && meta.piket.isNotBlank()) add("piket=\"${meta.piket}\"")
+                    if (meta != null && meta.kasAmount > 0) add("kas=Rp${meta.kasAmount}")
+                    if (!att.isNullOrBlank()) add("kehadiran=$att")
+                }
+                appendLine("* dayOfWeek=$dow ($dayLabel)${if (metaParts.isNotEmpty()) " [" + metaParts.joinToString(" | ") + "]" else ""}:")
+                if (slots.isEmpty()) {
+                    appendLine("  (kosong)")
+                } else {
+                    slots.forEach { slot ->
+                        val startStr = formatMinutesColon(slot.startMinutes)
+                        val endStr = formatMinutesColon(slot.endMinutes)
+                        if (slot.isBreak) {
+                            val title = slot.customTitle.ifBlank { "Istirahat" }
+                            appendLine("  - slotId=${slot.id} | ISTIRAHAT \"$title\" | $startStr-$endStr")
+                        } else {
+                            val mapel = slot.subjectId?.let { subjectsById[it] } ?: slot.customTitle.ifBlank { "Pelajaran" }
+                            val books = slot.booksList().joinToString(", ")
+                            appendLine(
+                                "  - slotId=${slot.id} | PELAJARAN \"$mapel\" | $startStr-$endStr" +
+                                    if (books.isNotEmpty()) " | buku=[$books]" else "",
+                            )
+                        }
+                    }
+                }
+            }
+            appendLine()
+            appendLine("Daftar ujian pengguna:")
+            if (scheduleContext.exams.isEmpty()) {
+                appendLine("(Belum ada jadwal ujian)")
+            } else {
+                scheduleContext.exams.sortedWith(compareBy({ it.dateKey }, { it.startMinutes })).forEach { exam ->
+                    val mapel = exam.subjectId?.let { subjectsById[it] } ?: "Umum"
+                    val timeStr = formatMinutesColon(exam.startMinutes)
+                    appendLine(
+                        "- examId=${exam.id} | tgl=${exam.dateKey} $timeStr | mapel=\"$mapel\" | judul=\"${exam.title}\"" +
+                            if (exam.roomOrNote.isNotBlank()) " | ruang=\"${exam.roomOrNote}\"" else "",
+                    )
+                }
+            }
+        }
+    }
+
     suspend fun processUserMessage(
         userMessage: String,
         currentTasks: List<TaskWithMembers>,
         historySummary: String,
         subjectsById: Map<Long, String> = emptyMap(),
+        scheduleContext: ScheduleAssistantContext? = null,
+        photoBitmap: Bitmap? = null,
     ): AssistantResult {
         val now = Date()
         val nowLabel = SimpleDateFormat("EEEE, yyyy-MM-dd HH:mm", Locale.forLanguageTag("id-ID")).format(now)
 
-        val prompt = buildString {
+        val promptText = buildString {
             appendLine("Waktu sekarang: $nowLabel")
             appendLine()
             appendLine("Daftar tugas pengguna saat ini (nomor=01, 02, 03 sesuai urutan tampil di halaman Tugas):")
@@ -358,13 +571,32 @@ class TaskAssistantEngine {
                     )
                 }
             }
+            if (subjectsById.isNotEmpty()) {
+                appendLine()
+                appendLine("Daftar mata pelajaran tersedia: ${subjectsById.values.joinToString(", ")}")
+            }
+            val scheduleSnapshot = formatScheduleSnapshot(scheduleContext, subjectsById)
+            if (scheduleSnapshot.isNotBlank()) {
+                appendLine()
+                appendLine(scheduleSnapshot)
+            }
             if (historySummary.isNotBlank()) {
                 appendLine()
                 appendLine("Ringkasan percakapan terakhir:")
                 appendLine(historySummary)
             }
             appendLine()
+            if (photoBitmap != null) {
+                appendLine("Catatan: pengguna melampirkan foto (bisa berupa foto jadwal pelajaran/ujian atau catatan). Baca dengan teliti untuk menjalankan aksi yang diminta.")
+            }
             appendLine("Pesan terbaru pengguna: $userMessage")
+        }
+
+        val prompt = content {
+            if (photoBitmap != null) {
+                image(photoBitmap)
+            }
+            text(promptText)
         }
 
         val jsonText = runWithFallback { model ->
@@ -400,9 +632,18 @@ class TaskAssistantEngine {
                             }
                         }
                     }
-                    val rawDeadline = if (obj.isNull("deadlineIso")) null else obj.optString("deadlineIso").trim().ifEmpty { null }
-                    val rawSubject = if (obj.isNull("subjectName")) null else obj.optString("subjectName").trim().ifEmpty { null }
-                    val rawCount = if (obj.isNull("questionCount")) 5 else obj.optInt("questionCount", 5)
+                    fun optNullableString(key: String): String? =
+                        if (!obj.has(key) || obj.isNull(key)) null else obj.optString(key).trim()
+
+                    fun optNullableNonBlank(key: String): String? =
+                        optNullableString(key)?.ifEmpty { null }
+
+                    val rawDeadline = optNullableNonBlank("deadlineIso")
+                    val rawSubject = optNullableNonBlank("subjectName")
+                    val rawCount = if (!obj.has("questionCount") || obj.isNull("questionCount")) 5 else obj.optInt("questionCount", 5)
+                    val rawDayOfWeek = if (!obj.has("dayOfWeek") || obj.isNull("dayOfWeek")) null else obj.optInt("dayOfWeek").takeIf { it in 1..6 }
+                    val rawKas = if (!obj.has("kasAmount") || obj.isNull("kasAmount")) null else obj.optInt("kasAmount").coerceAtLeast(0)
+
                     add(
                         AssistantTaskAction(
                             type = type,
@@ -418,6 +659,23 @@ class TaskAssistantEngine {
                             members = members,
                             subjectName = rawSubject,
                             questionCount = rawCount.coerceIn(3, 8),
+                            targetSlotId = obj.optLong("targetSlotId", 0L),
+                            targetExamId = obj.optLong("targetExamId", 0L),
+                            dayOfWeek = rawDayOfWeek,
+                            isBreak = if (obj.has("isBreak") && !obj.isNull("isBreak")) {
+                                obj.optBoolean("isBreak")
+                            } else {
+                                null
+                            },
+                            startTime = optNullableNonBlank("startTime"),
+                            endTime = optNullableNonBlank("endTime"),
+                            booksNote = optNullableString("booksNote"),
+                            uniform = optNullableString("uniform"),
+                            piket = optNullableString("piket"),
+                            kasAmount = rawKas,
+                            attendanceStatus = optNullableNonBlank("attendanceStatus"),
+                            examDate = optNullableNonBlank("examDate"),
+                            roomOrNote = optNullableString("roomOrNote"),
                         ),
                     )
                 }
@@ -436,6 +694,8 @@ class TaskAssistantEngine {
         subjectName: String?,
         photoBitmap: Bitmap?,
         historySummary: String,
+        scheduleContext: ScheduleAssistantContext? = null,
+        subjectsById: Map<Long, String> = emptyMap(),
         onPartialText: (String) -> Unit,
     ): String {
         val promptText = buildString {
@@ -451,6 +711,11 @@ class TaskAssistantEngine {
                 if (t.isGroup && taskContext.members.isNotEmpty()) {
                     appendLine("- Tugas kelompok bersama: ${taskContext.orderedMemberNames().joinToString(", ")}")
                 }
+                appendLine()
+            }
+            val scheduleSnapshot = formatScheduleSnapshot(scheduleContext, subjectsById)
+            if (scheduleSnapshot.isNotBlank()) {
+                appendLine(scheduleSnapshot)
                 appendLine()
             }
             if (historySummary.isNotBlank()) {
@@ -597,6 +862,22 @@ class TaskAssistantEngine {
     }
 
     companion object {
+        private val TIME_REGEX = Regex("^(\\d{1,2})[:.](\\d{2})")
+
+        fun formatMinutesColon(totalMinutes: Int): String {
+            val safe = totalMinutes.coerceIn(0, 24 * 60 - 1)
+            return String.format(Locale.US, "%02d:%02d", safe / 60, safe % 60)
+        }
+
+        fun parseTimeToMinutes(raw: String?): Int? {
+            if (raw.isNullOrBlank()) return null
+            val m = TIME_REGEX.find(raw.trim()) ?: return null
+            val h = m.groupValues[1].toIntOrNull() ?: return null
+            val min = m.groupValues[2].toIntOrNull() ?: return null
+            if (h !in 0..23 || min !in 0..59) return null
+            return h * 60 + min
+        }
+
         fun parseDeadlineIso(raw: String?): Pair<Long?, Boolean> {
             if (raw.isNullOrBlank()) return null to false
             val cleaned = raw.trim()

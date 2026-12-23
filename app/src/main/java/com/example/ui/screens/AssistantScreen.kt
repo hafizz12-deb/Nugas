@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,9 +26,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -67,13 +69,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -102,9 +108,10 @@ data class AssistantChatMessage(
 )
 
 private val quickSuggestions = listOf(
+    "Tambah jadwal Senin: Matematika 07.00–08.30, istirahat 08.30–08.50",
+    "Ubah seragam Rabu jadi Batik dan uang kas Jumat Rp 5.000",
     "Buat kuis berdasarkan tugas 01",
-    "Tambah tugas Laporan AI deadline besok jam 20:00 kelompok sama Raka, Sinta",
-    "Daftar tugas yang belum selesai apa saja?",
+    "Besok pelajaran apa saja dan bawa buku apa?",
 )
 
 private val solverSuggestions = listOf(
@@ -139,12 +146,13 @@ fun AssistantScreen(
     val attachedTaskSubject = attachedTask?.task?.subjectId?.let { subjectsById[it] }
     val activeTasks = remember(allTasks) { allTasks.filter { !it.task.isCompleted } }
 
-    var input by remember { mutableStateOf("") }
+    var input by remember { mutableStateOf(TextFieldValue("")) }
     var pendingPhotoPath by remember { mutableStateOf<String?>(null) }
     var isPickingPhoto by remember { mutableStateOf(false) }
     var lightboxPhoto by remember { mutableStateOf<Pair<String, String>?>(null) }
     var showTaskPicker by remember { mutableStateOf(false) }
     var showQuizBuilder by remember { mutableStateOf(false) }
+    val focusRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -173,13 +181,13 @@ fun AssistantScreen(
     }
 
     val effectivePhotoPath = pendingPhotoPath ?: attachedTask?.task?.photoPath
-    val canSend = (input.isNotBlank() || !effectivePhotoPath.isNullOrBlank()) && !isLoading && !isPickingPhoto
+    val canSend = (input.text.isNotBlank() || !effectivePhotoPath.isNullOrBlank()) && !isLoading && !isPickingPhoto
 
     fun send(overrideText: String? = null) {
-        val text = (overrideText ?: input).trim()
+        val text = (overrideText ?: input.text).trim()
         if ((text.isEmpty() && effectivePhotoPath.isNullOrBlank()) || isLoading) return
         val photoToSend = pendingPhotoPath
-        if (overrideText == null) input = ""
+        if (overrideText == null) input = TextFieldValue("")
         pendingPhotoPath = null
         onSendMessage(text, photoToSend)
     }
@@ -279,64 +287,65 @@ fun AssistantScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Quick Action Chips: Attach existing task
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item {
-                    Row(
+            // Quick Action Chips: Attach existing task (plain Row avoids LazyRow measure overhead)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (attachedTask != null) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                            else MaterialTheme.colorScheme.surfaceContainerLow,
+                        )
+                        .border(
+                            1.dp,
+                            if (attachedTask != null) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                            else ext.hairline,
+                            RoundedCornerShape(10.dp),
+                        )
+                        .clickable { showTaskPicker = true }
+                        .padding(horizontal = 12.dp)
+                        .testTag("assistant_pick_task_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.TaskAlt,
+                        contentDescription = null,
+                        tint = if (attachedTask != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text(
+                        text = attachedTask?.task?.title ?: "Hubungkan tugas",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (attachedTask != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (attachedTask != null) {
+                    Box(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .height(40.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(
-                                if (attachedTask != null) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                else MaterialTheme.colorScheme.surfaceContainerLow,
-                            )
-                            .border(
-                                1.dp,
-                                if (attachedTask != null) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                                else ext.hairline,
-                                RoundedCornerShape(10.dp),
-                            )
-                            .clickable { showTaskPicker = true }
-                            .padding(horizontal = 12.dp)
-                            .testTag("assistant_pick_task_button"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                            .border(1.dp, ext.hairline, RoundedCornerShape(10.dp))
+                            .clickable { onClearAttachedTask() }
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.TaskAlt,
-                            contentDescription = null,
-                            tint = if (attachedTask != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(15.dp),
-                        )
                         Text(
-                            text = attachedTask?.task?.title ?: "Hubungkan tugas",
+                            text = "Lepas tugas",
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (attachedTask != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                    }
-                }
-                if (attachedTask != null) {
-                    item {
-                        Box(
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .height(40.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                .border(1.dp, ext.hairline, RoundedCornerShape(10.dp))
-                                .clickable { onClearAttachedTask() }
-                                .padding(horizontal = 12.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "Lepas tugas",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
                     }
                 }
             }
@@ -374,7 +383,7 @@ fun AssistantScreen(
                             text = if (attachedTask != null) {
                                 "Terhubung ke \"${attachedTask.task.title}\". Minta penjelasan langkah demi langkah atau langsung buat latihan soal pilihan ganda."
                             } else {
-                                "Kelola tugas cukup dengan mengetik, lampirkan foto soal, atau minta buat latihan soal dari nomor tugas (mis. tugas 03)."
+                                "Atur tugas, edit jadwal pelajaran, seragam, piket, kas, kehadiran & ujian lewat chat, atau foto jadwalmu."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -437,21 +446,34 @@ fun AssistantScreen(
                         MonoEyebrow(
                             text = if (attachedTask != null) "Pertanyaan cepat" else "Contoh perintah",
                         )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Ketuk untuk menyalin ke kotak chat agar bisa kamu edit dulu.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         Spacer(modifier = Modifier.height(10.dp))
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             val chips = if (attachedTask != null) solverSuggestions else quickSuggestions
-                            chips.forEach { sample ->
+                            chips.forEachIndexed { idx, sample ->
                                 Box(
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(MaterialTheme.colorScheme.surfaceContainerLow)
                                         .border(1.dp, ext.hairline, RoundedCornerShape(10.dp))
-                                        .clickable { send(sample) }
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        .clickable {
+                                            input = TextFieldValue(
+                                                text = sample,
+                                                selection = TextRange(sample.length),
+                                            )
+                                            runCatching { focusRequester.requestFocus() }
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                                        .testTag("assistant_template_chip_$idx"),
                                 ) {
                                     Text(
                                         text = sample,
@@ -520,7 +542,7 @@ fun AssistantScreen(
                         photoPath = thumbPath,
                         contentDescription = "Foto terlampir",
                         contentScale = ContentScale.Crop,
-                        maxDimension = 256,
+                        maxDimension = 120,
                         modifier = Modifier
                             .size(40.dp)
                             .clip(RoundedCornerShape(8.dp))
@@ -653,6 +675,7 @@ fun AssistantScreen(
                 ),
                 modifier = Modifier
                     .weight(1f)
+                    .focusRequester(focusRequester)
                     .testTag("assistant_message_input"),
             )
             Box(
@@ -762,12 +785,12 @@ private fun AssistantTaskPickerDialog(
                             HairlineRule()
                         }
                     }
-                    items(
+                    itemsIndexed(
                         items = tasks,
-                        key = { it.task.id },
-                        contentType = { "picker_task" },
-                    ) { item ->
-                        val taskNumber = (tasks.indexOf(item) + 1).toString().padStart(2, '0')
+                        key = { _, it -> it.task.id },
+                        contentType = { _, _ -> "picker_task" },
+                    ) { index, item ->
+                        val taskNumber = (index + 1).toString().padStart(2, '0')
                         val subj = item.task.subjectId?.let { subjectsById[it] }
                         val selected = selectedTaskId == item.task.id
                         Row(

@@ -122,4 +122,53 @@ interface JejakDao {
 
     @Query("DELETE FROM journal_entries WHERE id = :entryId")
     suspend fun deleteJournalById(entryId: Long)
+
+    // Schedule Slots
+    @Query("SELECT * FROM schedule_slots ORDER BY dayOfWeek ASC, startMinutes ASC, id ASC")
+    fun observeScheduleSlots(): Flow<List<ScheduleSlotEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertScheduleSlot(slot: ScheduleSlotEntity): Long
+
+    @Update
+    suspend fun updateScheduleSlot(slot: ScheduleSlotEntity)
+
+    @Query("DELETE FROM schedule_slots WHERE id = :slotId")
+    suspend fun deleteScheduleSlotById(slotId: Long)
+
+    // Daily Schedule Metadata (Seragam, Piket, Uang Kas)
+    @Query("SELECT * FROM day_schedule_meta ORDER BY dayOfWeek ASC")
+    fun observeDayScheduleMeta(): Flow<List<DayScheduleMetaEntity>>
+
+    @Query("SELECT * FROM day_schedule_meta WHERE dayOfWeek = :dayOfWeek LIMIT 1")
+    suspend fun getDayScheduleMeta(dayOfWeek: Int): DayScheduleMetaEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDayScheduleMeta(meta: DayScheduleMetaEntity)
+
+    // Attendance
+    @Query("SELECT * FROM attendance_records ORDER BY dateKey DESC")
+    fun observeAttendance(): Flow<List<AttendanceEntity>>
+
+    @Query("SELECT * FROM attendance_records WHERE dateKey = :dateKey LIMIT 1")
+    suspend fun getAttendanceByDate(dateKey: String): AttendanceEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAttendance(record: AttendanceEntity)
+
+    @Query("DELETE FROM attendance_records WHERE dateKey = :dateKey")
+    suspend fun deleteAttendanceByDate(dateKey: String)
+
+    // Exams
+    @Query("SELECT * FROM exams ORDER BY dateKey ASC, startMinutes ASC, id ASC")
+    fun observeExams(): Flow<List<ExamEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertExam(exam: ExamEntity): Long
+
+    @Update
+    suspend fun updateExam(exam: ExamEntity)
+
+    @Query("DELETE FROM exams WHERE id = :examId")
+    suspend fun deleteExamById(examId: Long)
 }

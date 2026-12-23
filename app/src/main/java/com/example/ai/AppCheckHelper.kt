@@ -16,10 +16,51 @@ private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
+@Volatile
+var lastFirebaseInitError: String? = null
+    private set
+
+/**
+ * Ensures the default [FirebaseApp] is initialized safely without crashing if
+ * google-services.json was omitted during an external CI build.
+ */
+fun ensureFirebaseInitialized(context: Context): Boolean {
+    val appContext = context.applicationContext ?: context
+    return try {
+        if (FirebaseApp.getApps(appContext).isNotEmpty()) {
+            lastFirebaseInitError = null
+            return true
+        }
+        val initialized = FirebaseApp.initializeApp(appContext)
+        if (initialized != null || FirebaseApp.getApps(appContext).isNotEmpty()) {
+            lastFirebaseInitError = null
+            true
+        } else {
+            val googleAppIdRes = appContext.resources.getIdentifier(
+                "google_app_id",
+                "string",
+                appContext.packageName,
+            )
+            lastFirebaseInitError = if (googleAppIdRes == 0) {
+                "Fitur AI belum bisa berjalan karena konfigurasi Firebase (app/google-services.json) tidak ikut terpasang saat APK dibangun. Pastikan file app/google-services.json ada di repositori GitHub lalu bangun ulang APK."
+            } else {
+                "Firebase gagal diinisialisasi di perangkat ini. Coba tutup lalu buka ulang aplikasi."
+            }
+            Log.e(TAG, lastFirebaseInitError ?: "FirebaseApp.initializeApp returned null")
+            false
+        }
+    } catch (e: Exception) {
+        lastFirebaseInitError = "Firebase gagal diinisialisasi: ${e.localizedMessage ?: "kesalahan tidak diketahui"}"
+        Log.e(TAG, "Failed to initialize FirebaseApp", e)
+        false
+    }
+}
+
 fun configureAppCheck(context: Context, intent: Intent?) {
+    val appContext = context.applicationContext ?: context
     try {
-        if (FirebaseApp.getApps(context).isEmpty()) {
-            FirebaseApp.initializeApp(context)
+        if (!ensureFirebaseInitialized(appContext)) {
+            return
         }
 
         if (BuildConfig.DEBUG) {
@@ -27,7 +68,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
 
             if (!debugToken.isNullOrEmpty()) {
                 val persistenceKey = FirebaseApp.getInstance().persistenceKey
-                val prefs = context.getSharedPreferences(
+                val prefs = appContext.getSharedPreferences(
                     "$DEBUG_STORE_PREFIX$persistenceKey",
                     Context.MODE_PRIVATE,
                 )
@@ -45,13 +86,13 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             )
             Log.d(TAG, "DebugAppCheckProviderFactory installed.")
         } else {
-            val resId = context.resources.getIdentifier(
+            val resId = appContext.resources.getIdentifier(
                 RECAPTCHA_SITE_KEY_RES,
                 "string",
-                context.packageName,
+                appContext.packageName,
             )
             if (resId != 0) {
-                val siteKey = context.getString(resId)
+                val siteKey = appContext.getString(resId)
                 if (siteKey.isNotBlank()) {
                     FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                         RecaptchaAppCheckProviderFactory.getInstance(siteKey),
@@ -65,6 +106,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             }
         }
     } catch (e: Exception) {
+        lastFirebaseInitError = e.localizedMessage
         Log.e(TAG, "Failed to initialize Firebase App Check", e)
     }
 }

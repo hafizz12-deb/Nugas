@@ -13,7 +13,6 @@ import com.example.ai.configureAppCheck
 import com.example.data.JejakRepository
 import com.example.data.ThemePreferences
 import com.example.data.local.JejakDatabase
-import com.example.focus.FocusPreferences
 import com.example.notifications.TaskReminderScheduler
 import com.example.ui.JejakApp
 import com.example.ui.JejakViewModel
@@ -23,7 +22,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // STEP 1: Configure App Check with launch intent before any UI, ViewModels, or Firebase calls
+        // Configure App Check with launch intent before any UI, ViewModels, or Firebase calls
         configureAppCheck(this, intent)
 
         enableEdgeToEdge()
@@ -32,7 +31,6 @@ class MainActivity : ComponentActivity() {
         val database = JejakDatabase.getInstance(applicationContext)
         val repository = JejakRepository(database.jejakDao())
         val themePreferences = ThemePreferences(applicationContext)
-        val focusPreferences = FocusPreferences(applicationContext)
         val assistantEngine = TaskAssistantEngine()
 
         val viewModel = ViewModelProvider(
@@ -44,7 +42,6 @@ class MainActivity : ComponentActivity() {
                         appContext = applicationContext,
                         repository = repository,
                         themePreferences = themePreferences,
-                        focusPreferences = focusPreferences,
                         assistantEngine = assistantEngine,
                     ) as T
                 }

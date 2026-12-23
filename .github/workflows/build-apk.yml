@@ -97,6 +97,19 @@ jobs:
           fi
           echo "Temporary debug keystore is ready."
 
+      - name: Check Firebase configuration
+        run: |
+          if [ -f "app/google-services.json" ] && [ -s "app/google-services.json" ]; then
+            echo "Found app/google-services.json."
+          else
+            echo "::warning::app/google-services.json is missing! The APK will build, but Firebase AI Logic will show a configuration error at runtime until app/google-services.json is committed to the repository."
+            {
+              echo "## Warning: Firebase config missing"
+              echo ""
+              echo "\`app/google-services.json\` was not found in the repository during this build. AI Assistant features require this file in \`app/\`."
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
       - name: Build debug APK
         id: build_apk
         run: gradle :app:assembleDebug --stacktrace --no-daemon

@@ -9,11 +9,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -40,15 +37,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -57,14 +51,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.local.MoodType
-import com.example.ui.HeatmapDay
-import com.example.ui.WeekDaySummary
 import com.example.ui.theme.JejakThemeTokens
 
 @Composable
@@ -187,96 +176,6 @@ fun EditorialStampCheckbox(
 }
 
 @Composable
-fun moodDotColor(mood: MoodType): Color {
-    val ext = JejakThemeTokens.colors
-    return when (mood) {
-        MoodType.TENANG -> ext.sage
-        MoodType.FOKUS -> MaterialTheme.colorScheme.primary
-        MoodType.SYUKUR -> ext.brass
-        MoodType.LELAH -> MaterialTheme.colorScheme.onSurfaceVariant
-        MoodType.GELISAH -> ext.danger
-    }
-}
-
-@Composable
-fun EditorialWeekStrip(
-    days: List<WeekDaySummary>,
-    onSelectDate: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        days.forEach { day ->
-            val selected = day.isSelected
-            val containerColor by animateColorAsState(
-                targetValue = if (selected) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                } else {
-                    Color.Transparent
-                },
-                label = "dayContainer",
-            )
-            val borderColor by animateColorAsState(
-                targetValue = when {
-                    selected -> MaterialTheme.colorScheme.primary
-                    day.isToday -> JejakThemeTokens.colors.hairline
-                    else -> Color.Transparent
-                },
-                label = "dayBorder",
-            )
-
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(containerColor)
-                    .border(1.dp, borderColor, RoundedCornerShape(10.dp))
-                    .clickable { onSelectDate(day.dateKey) }
-                    .padding(vertical = 8.dp)
-                    .testTag("week_day_${day.dateKey}"),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = day.dayShort,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (selected) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
-                Text(
-                    text = day.dayNumber,
-                    style = MaterialTheme.typography.headlineSmall.copy(
-                        fontWeight = if (selected || day.isToday) FontWeight.SemiBold else FontWeight.Normal,
-                    ),
-                    color = if (selected) {
-                        MaterialTheme.colorScheme.onBackground
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                )
-                val dotColor = when {
-                    day.totalCount > 0 && day.completedCount >= day.totalCount -> JejakThemeTokens.colors.sage
-                    day.completedCount > 0 -> MaterialTheme.colorScheme.primary
-                    else -> JejakThemeTokens.colors.hairline.copy(alpha = 0.7f)
-                }
-                Box(
-                    modifier = Modifier
-                        .size(if (day.completedCount > 0) 5.dp else 4.dp)
-                        .clip(CircleShape)
-                        .background(dotColor),
-                )
-            }
-        }
-    }
-}
-
-@Composable
 fun EditorialEmptyState(
     title: String,
     description: String,
@@ -353,151 +252,3 @@ fun EditorialEmptyState(
     }
 }
 
-@Composable
-fun MoodSelectorStrip(
-    selectedMood: MoodType?,
-    onSelectMood: (MoodType) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        MoodType.entries.forEach { mood ->
-            val selected = selectedMood == mood
-            val dotColor = moodDotColor(mood)
-            val bg by animateColorAsState(
-                targetValue = if (selected) dotColor.copy(alpha = 0.16f) else Color.Transparent,
-                label = "moodBg",
-            )
-            val border by animateColorAsState(
-                targetValue = if (selected) dotColor else JejakThemeTokens.colors.hairline,
-                label = "moodBorder",
-            )
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .minimumInteractiveComponentSize()
-                    .height(52.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(bg)
-                    .border(1.dp, border, RoundedCornerShape(10.dp))
-                    .clickable { onSelectMood(mood) }
-                    .padding(horizontal = 4.dp, vertical = 6.dp)
-                    .testTag("mood_chip_${mood.key}"),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(if (selected) 8.dp else 6.dp)
-                        .clip(CircleShape)
-                        .background(if (selected) dotColor else dotColor.copy(alpha = 0.55f)),
-                )
-                Spacer(modifier = Modifier.height(5.dp))
-                Text(
-                    text = mood.label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (selected) {
-                        MaterialTheme.colorScheme.onBackground
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    maxLines = 1,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun HeatmapCanvas12Weeks(
-    weeks: List<List<HeatmapDay>>,
-    selectedDateKey: String?,
-    onDayTap: (HeatmapDay) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val emptyColor = MaterialTheme.colorScheme.surfaceContainerHigh
-    val accentColor = MaterialTheme.colorScheme.primary
-    val selectedOutline = MaterialTheme.colorScheme.onBackground
-    val gapDp: Dp = 5.dp
-
-    if (weeks.isEmpty()) return
-
-    Canvas(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(152.dp)
-            .pointerInput(weeks) {
-                detectTapGestures { offset ->
-                    val cols = weeks.size
-                    if (cols == 0) return@detectTapGestures
-                    val rows = 7
-                    val gapPx = gapDp.toPx()
-                    val cellW = (size.width - gapPx * (cols - 1)) / cols
-                    val cellH = (size.height - gapPx * (rows - 1)) / rows
-                    val side = minOf(cellW, cellH)
-                    val totalGridWidth = side * cols + gapPx * (cols - 1)
-                    val totalGridHeight = side * rows + gapPx * (rows - 1)
-                    val startX = (size.width - totalGridWidth) / 2f
-                    val relX = offset.x - startX
-                    val relY = offset.y
-                    if (relX < 0f || relX > totalGridWidth || relY < 0f || relY > totalGridHeight) {
-                        return@detectTapGestures
-                    }
-                    val step = side + gapPx
-                    val col = (relX / step).toInt().coerceIn(0, cols - 1)
-                    val row = (relY / step).toInt().coerceIn(0, rows - 1)
-                    weeks.getOrNull(col)?.getOrNull(row)?.takeIf { !it.isFuture }?.let(onDayTap)
-                }
-            }
-            .semantics { contentDescription = "Peta panas konsistensi kebiasaan dua belas minggu" },
-    ) {
-        val cols = weeks.size
-        val rows = 7
-        val gapPx = gapDp.toPx()
-        val cellW = (size.width - gapPx * (cols - 1)) / cols
-        val cellH = (size.height - gapPx * (rows - 1)) / rows
-        val side = minOf(cellW, cellH)
-        val cellSize = Size(side, side)
-        val cellRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
-        val selectedRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
-        val selectedOffset = 1.5.dp.toPx()
-        val selectedSize = Size(side + 3.dp.toPx(), side + 3.dp.toPx())
-        val selectedStroke = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx())
-        val totalGridWidth = side * cols + gapPx * (cols - 1)
-        val startX = (size.width - totalGridWidth) / 2f
-
-        for (col in 0 until cols) {
-            val week = weeks[col]
-            for (row in 0 until week.size) {
-                val day = week[row]
-                if (day.isFuture) continue
-                val x = startX + col * (side + gapPx)
-                val y = row * (side + gapPx)
-                val cellColor = when {
-                    day.ratio <= 0f -> emptyColor
-                    day.ratio < 0.34f -> accentColor.copy(alpha = 0.28f)
-                    day.ratio < 0.67f -> accentColor.copy(alpha = 0.56f)
-                    day.ratio < 1f -> accentColor.copy(alpha = 0.80f)
-                    else -> accentColor
-                }
-                drawRoundRect(
-                    color = cellColor,
-                    topLeft = Offset(x, y),
-                    size = cellSize,
-                    cornerRadius = cellRadius,
-                )
-                if (day.dateKey == selectedDateKey) {
-                    drawRoundRect(
-                        color = selectedOutline,
-                        topLeft = Offset(x - selectedOffset, y - selectedOffset),
-                        size = selectedSize,
-                        cornerRadius = selectedRadius,
-                        style = selectedStroke,
-                    )
-                }
-            }
-        }
-    }
-}

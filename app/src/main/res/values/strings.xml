@@ -3,11 +3,13 @@
     <string name="nav_today">Hari Ini</string>
     <string name="nav_tasks">Tugas</string>
     <string name="nav_focus">Fokus</string>
+    <string name="nav_schedule">Jadwal</string>
     <string name="nav_journal">Jurnal</string>
     <string name="nav_assistant">Asisten</string>
     <string name="nav_insights">Ritme</string>
     <string name="action_add_habit">Tambah kebiasaan</string>
     <string name="action_add_task">Tambah tugas</string>
+    <string name="action_add_schedule">Tambah jadwal</string>
     <string name="action_add_journal">Tulis jurnal</string>
     <string name="action_open_assistant">Asisten AI</string>
     <string name="action_generate_quiz">Buat kuis latihan</string>

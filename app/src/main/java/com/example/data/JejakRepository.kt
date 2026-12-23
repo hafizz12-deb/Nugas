@@ -1,11 +1,16 @@
 package com.example.data
 
+import com.example.data.local.AttendanceEntity
+import com.example.data.local.AttendanceStatus
 import com.example.data.local.DailyCheckinEntity
+import com.example.data.local.DayScheduleMetaEntity
+import com.example.data.local.ExamEntity
 import com.example.data.local.HabitCategory
 import com.example.data.local.HabitEntity
 import com.example.data.local.JejakDao
 import com.example.data.local.JournalEntryEntity
 import com.example.data.local.MoodType
+import com.example.data.local.ScheduleSlotEntity
 import com.example.data.local.SubjectEntity
 import com.example.data.local.SubjectPalette
 import com.example.data.local.TaskEntity
@@ -20,6 +25,10 @@ class JejakRepository(private val dao: JejakDao) {
     val subjects: Flow<List<SubjectEntity>> = dao.observeSubjects()
     val tasksWithMembers: Flow<List<TaskWithMembers>> = dao.observeTasksWithMembers()
     val journalEntries: Flow<List<JournalEntryEntity>> = dao.observeJournalEntries()
+    val scheduleSlots: Flow<List<ScheduleSlotEntity>> = dao.observeScheduleSlots()
+    val dayScheduleMeta: Flow<List<DayScheduleMetaEntity>> = dao.observeDayScheduleMeta()
+    val attendanceRecords: Flow<List<AttendanceEntity>> = dao.observeAttendance()
+    val exams: Flow<List<ExamEntity>> = dao.observeExams()
 
     suspend fun ensureDefaultSubjects() {
         if (dao.countSubjects() == 0) {
@@ -197,5 +206,113 @@ class JejakRepository(private val dao: JejakDao) {
 
     suspend fun deleteJournal(entryId: Long) {
         dao.deleteJournalById(entryId)
+    }
+
+    // Schedule Slots
+    suspend fun saveScheduleSlot(
+        id: Long = 0L,
+        dayOfWeek: Int,
+        isBreak: Boolean,
+        subjectId: Long?,
+        customTitle: String,
+        startMinutes: Int,
+        endMinutes: Int,
+        booksNote: String,
+    ): Long {
+        val safeStart = startMinutes.coerceIn(0, 23 * 60 + 59)
+        val safeEnd = endMinutes.coerceIn(safeStart + 1, 24 * 60)
+        val entity = ScheduleSlotEntity(
+            id = id,
+            dayOfWeek = dayOfWeek.coerceIn(1, 6),
+            isBreak = isBreak,
+            subjectId = if (isBreak) null else subjectId,
+            customTitle = if (isBreak) "Istirahat" else customTitle.trim(),
+            startMinutes = safeStart,
+            endMinutes = safeEnd,
+            booksNote = if (isBreak) "" else booksNote.trim(),
+        )
+        return if (id == 0L) {
+            dao.insertScheduleSlot(entity)
+        } else {
+            dao.updateScheduleSlot(entity)
+            id
+        }
+    }
+
+    suspend fun deleteScheduleSlot(slotId: Long) {
+        dao.deleteScheduleSlotById(slotId)
+    }
+
+    // Day Metadata (Seragam, Piket, Uang Kas)
+    suspend fun saveDayUniform(dayOfWeek: Int, uniform: String) {
+        val existing = dao.getDayScheduleMeta(dayOfWeek) ?: DayScheduleMetaEntity(dayOfWeek = dayOfWeek)
+        dao.upsertDayScheduleMeta(existing.copy(uniform = uniform.trim()))
+    }
+
+    suspend fun saveDayPiket(dayOfWeek: Int, piket: String) {
+        val existing = dao.getDayScheduleMeta(dayOfWeek) ?: DayScheduleMetaEntity(dayOfWeek = dayOfWeek)
+        dao.upsertDayScheduleMeta(existing.copy(piket = piket.trim()))
+    }
+
+    suspend fun saveDayKas(dayOfWeek: Int, amount: Int) {
+        val existing = dao.getDayScheduleMeta(dayOfWeek) ?: DayScheduleMetaEntity(dayOfWeek = dayOfWeek)
+        dao.upsertDayScheduleMeta(existing.copy(kasAmount = amount.coerceAtLeast(0)))
+    }
+
+    // Attendance
+    suspend fun toggleAttendance(dateKey: String, status: AttendanceStatus) {
+        val existing = dao.getAttendanceByDate(dateKey)
+        if (existing?.statusKey == status.key) {
+            dao.deleteAttendanceByDate(dateKey)
+        } else {
+            dao.upsertAttendance(
+                AttendanceEntity(
+                    dateKey = dateKey,
+                    statusKey = status.key,
+                    updatedAt = System.currentTimeMillis(),
+                ),
+            )
+        }
+    }
+
+    suspend fun setAttendance(dateKey: String, status: AttendanceStatus) {
+        dao.upsertAttendance(
+            AttendanceEntity(
+                dateKey = dateKey,
+                statusKey = status.key,
+                updatedAt = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    // Exams
+    suspend fun saveExam(
+        id: Long = 0L,
+        subjectId: Long?,
+        title: String,
+        dateKey: String,
+        startMinutes: Int,
+        roomOrNote: String,
+    ): Long {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) return 0L
+        val entity = ExamEntity(
+            id = id,
+            subjectId = subjectId,
+            title = cleanTitle,
+            dateKey = dateKey,
+            startMinutes = startMinutes.coerceIn(0, 23 * 60 + 59),
+            roomOrNote = roomOrNote.trim(),
+        )
+        return if (id == 0L) {
+            dao.insertExam(entity)
+        } else {
+            dao.updateExam(entity)
+            id
+        }
+    }
+
+    suspend fun deleteExam(examId: Long) {
+        dao.deleteExamById(examId)
     }
 }
