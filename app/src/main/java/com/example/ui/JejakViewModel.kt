@@ -31,7 +31,10 @@ import com.example.ui.components.formatMinutesDot
 import com.example.ui.components.formatRupiah
 import com.example.ui.components.schoolDayFullName
 import com.example.ui.screens.AssistantChatMessage
+import com.example.util.AssistantFileAttachment
+import com.example.util.AssistantFileStorage
 import com.example.util.DateUtils
+import com.example.util.ScheduleJsonCodec
 import com.example.util.TaskPhotoStorage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -45,12 +48,13 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val TAG = "JejakViewModel"
 private val TASK_NUMBER_REF_REGEX = Regex("(?:\\btugas|\\bnomor|\\bno\\.?|#)\\s*0?(\\d+)", RegexOption.IGNORE_CASE)
 private val QUIZ_INTENT_REGEX = Regex("\\b(kuis|quiz|latihan\\s*soal|buat(?:kan)?\\s*soal|bikin\\s*soal)\\b", RegexOption.IGNORE_CASE)
 private val QUIZ_COUNT_REGEX = Regex("(\\d+)\\s*soal\\b", RegexOption.IGNORE_CASE)
-private val SCHEDULE_PHOTO_EDIT_REGEX = Regex("\\b(jadwal|pelajaran|mapel|seragam|piket|uang\\s*kas|kas|ujian|absen|kehadiran|masukkan|input|tambah|ubah|edit|ganti|hapus|pindah)\\b", RegexOption.IGNORE_CASE)
+private val ATTACHMENT_ACTION_INTENT_REGEX = Regex("\\b(jadwal|pelajaran|mapel|seragam|piket|uang\\s*kas|kas|ujian|absen|kehadiran|tugas|pr|deadline|tenggat|masukkan|input|tambah|tambahkan|ubah|edit|ganti|hapus|pindah)\\b", RegexOption.IGNORE_CASE)
 private val DATE_KEY_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
 
 data class TodayUiState(
@@ -86,6 +90,7 @@ data class ScheduleUiState(
     val attendanceMap: Map<String, AttendanceStatus> = emptyMap(),
     val exams: List<ExamEntity> = emptyList(),
     val subjects: List<SubjectEntity> = emptyList(),
+    val tasks: List<TaskWithMembers> = emptyList(),
     val todayKey: String = DateUtils.todayKey(),
     val todayDayOfWeek: Int = 1,
 )
@@ -141,9 +146,19 @@ class JejakViewModel(
     private val sortTasksBySubject = MutableStateFlow(false)
     private val selectedScheduleDay = MutableStateFlow(currentSchoolDayOfWeek())
 
+    private val _isStartupReady = MutableStateFlow(false)
+    val isStartupReady: StateFlow<Boolean> = _isStartupReady.asStateFlow()
+
     init {
         viewModelScope.launch {
-            repository.ensureDefaultSubjects()
+            withTimeoutOrNull(1800L) {
+                // Ensure saved theme & initial Room data settle before opening Hari Ini.
+                runCatching { themePreferences.isDarkMode.first() }
+                runCatching { repository.ensureDefaultSubjects() }
+                runCatching { repository.subjects.first() }
+                runCatching { repository.tasksWithMembers.first() }
+            }
+            _isStartupReady.value = true
         }
     }
 
@@ -263,8 +278,8 @@ class JejakViewModel(
         repository.scheduleSlots,
         repository.dayScheduleMeta,
         repository.attendanceRecords,
-        combine(repository.exams, repository.subjects) { e, s -> e to s },
-    ) { selectedDay, slots, metas, attendances, (examList, subjectList) ->
+        combine(repository.exams, repository.subjects, repository.tasksWithMembers) { e, s, t -> Triple(e, s, t) },
+    ) { selectedDay, slots, metas, attendances, (examList, subjectList, taskList) ->
         val weekDates = currentWeekDateKeys()
         val today = DateUtils.todayKey()
         val todayDow = currentSchoolDayOfWeek()
@@ -280,6 +295,7 @@ class JejakViewModel(
             attendanceMap = attMap,
             exams = examList,
             subjects = subjectList,
+            tasks = taskList,
             todayKey = today,
             todayDayOfWeek = todayDow,
         )
@@ -317,6 +333,53 @@ class JejakViewModel(
 
     fun deleteScheduleSlot(slotId: Long) {
         viewModelScope.launch { repository.deleteScheduleSlot(slotId) }
+    }
+
+    fun exportScheduleJson(): String {
+        val snapshot = scheduleState.value
+        return ScheduleJsonCodec.exportToJson(
+            slots = snapshot.allSlots,
+            subjects = snapshot.subjects,
+        )
+    }
+
+    fun importScheduleJson(
+        rawJson: String,
+        onComplete: (Result<Int>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val result = runCatching {
+                val parsed = ScheduleJsonCodec.parseFromJson(rawJson)
+                val liveSubjects = repository.subjects.first().toMutableList()
+                val subjectsById = liveSubjects.associate { it.id to it.name }.toMutableMap()
+                val entities = parsed.slots.map { slot ->
+                    val subjectId = if (slot.isBreak) {
+                        null
+                    } else {
+                        resolveOrCreateSubjectId(
+                            rawName = slot.subjectName ?: slot.customTitle.takeIf { it.isNotBlank() },
+                            liveSubjects = liveSubjects,
+                            subjectsById = subjectsById,
+                        )
+                    }
+                    ScheduleSlotEntity(
+                        dayOfWeek = slot.dayOfWeek,
+                        isBreak = slot.isBreak,
+                        subjectId = subjectId,
+                        customTitle = if (slot.isBreak) slot.customTitle.ifBlank { "Istirahat" } else slot.customTitle,
+                        startMinutes = slot.startMinutes,
+                        endMinutes = slot.endMinutes,
+                        booksNote = if (slot.isBreak) "" else slot.booksNote,
+                    )
+                }
+                repository.replaceAllScheduleSlots(entities)
+                parsed.daysPresent.minOrNull()?.let { firstDay ->
+                    selectedScheduleDay.value = firstDay.coerceIn(1, 6)
+                }
+                entities.size
+            }
+            onComplete(result)
+        }
     }
 
     fun saveDayUniform(dayOfWeek: Int, uniform: String) {
@@ -609,14 +672,27 @@ class JejakViewModel(
         }
     }
 
-    fun sendAssistantMessage(userText: String, attachedPhotoPath: String? = null) {
+    fun sendAssistantMessage(
+        userText: String,
+        attachedPhotoPath: String? = null,
+        attachedFile: AssistantFileAttachment? = null,
+    ) {
         val clean = userText.trim()
         val linkedTask = attachedAssistantTask.value
-        val effectivePhotoPath = attachedPhotoPath?.takeIf { it.isNotBlank() } ?: linkedTask?.task?.photoPath
-        if ((clean.isEmpty() && effectivePhotoPath == null) || _isAssistantLoading.value) return
+        val imageFromFile = attachedFile?.takeIf { it.isImage }?.localPath
+        val nonImageFile = attachedFile?.takeIf { !it.isImage }
+        val effectivePhotoPath = attachedPhotoPath?.takeIf { it.isNotBlank() }
+            ?: imageFromFile
+            ?: linkedTask?.task?.photoPath
+        val hasAttachment = effectivePhotoPath != null || nonImageFile != null
+        if ((clean.isEmpty() && !hasAttachment) || _isAssistantLoading.value) return
 
         val effectivePrompt = clean.ifEmpty {
-            "Bantu jelaskan dan selesaikan soal atau tugas pada foto ini secara bertahap."
+            if (nonImageFile != null) {
+                "Bantu baca, rangkum, atau selesaikan isi file \"${nonImageFile.displayName}\" ini."
+            } else {
+                "Bantu jelaskan dan selesaikan soal atau tugas pada foto ini secara bertahap."
+            }
         }
 
         val historySummary = _chatMessages.value
@@ -630,6 +706,8 @@ class JejakViewModel(
             isUser = true,
             text = effectivePrompt,
             photoPath = effectivePhotoPath,
+            fileName = nonImageFile?.displayName,
+            fileSizeLabel = nonImageFile?.let { AssistantFileStorage.formatFileSize(it.sizeBytes) },
             taskTitleBadge = linkedTask?.task?.title,
         )
         _isAssistantLoading.value = true
@@ -665,11 +743,14 @@ class JejakViewModel(
                     exams = liveExams,
                     todayKey = DateUtils.todayKey(),
                 )
+                val preparedFile = if (nonImageFile != null) {
+                    AssistantFileStorage.prepareForGemini(nonImageFile)
+                } else null
 
-                val isDirectQuizRequest = (linkedTask != null || effectivePhotoPath != null) &&
+                val isDirectQuizRequest = (linkedTask != null || hasAttachment) &&
                     QUIZ_INTENT_REGEX.containsMatchIn(effectivePrompt)
-                val isScheduleFromPhotoRequest = linkedTask == null && effectivePhotoPath != null &&
-                    SCHEDULE_PHOTO_EDIT_REGEX.containsMatchIn(effectivePrompt)
+                val isActionWithAttachmentRequest = linkedTask == null && hasAttachment &&
+                    ATTACHMENT_ACTION_INTENT_REGEX.containsMatchIn(effectivePrompt)
                 if (isDirectQuizRequest) {
                     val refNum = TASK_NUMBER_REF_REGEX.find(effectivePrompt)?.groupValues?.getOrNull(1)?.toIntOrNull()
                     val quizTask = if (linkedTask != null && refNum != null && refNum >= 1) {
@@ -693,6 +774,7 @@ class JejakViewModel(
                             subjectName = subjectName,
                             photoBitmap = bitmap,
                             questionCount = requestedCount,
+                            attachedFile = preparedFile,
                         )
                     } finally {
                         bitmap?.recycle()
@@ -709,7 +791,7 @@ class JejakViewModel(
                         quiz = quiz,
                     )
                     _activeQuizId.value = quiz.id
-                } else if (!isScheduleFromPhotoRequest && (linkedTask != null || effectivePhotoPath != null)) {
+                } else if (!isActionWithAttachmentRequest && (linkedTask != null || hasAttachment)) {
                     val subjectName = linkedTask?.task?.subjectId?.let { subjectsById[it] }
                     val bitmap = TaskPhotoStorage.decodeBitmap(effectivePhotoPath, maxDimension = 1280)
                     val streamingMsgId = System.nanoTime()
@@ -724,6 +806,7 @@ class JejakViewModel(
                             historySummary = historySummary,
                             scheduleContext = scheduleContext,
                             subjectsById = subjectsById,
+                            attachedFile = preparedFile,
                             onPartialText = { partial ->
                                 if (!bubbleInserted) {
                                     bubbleInserted = true
@@ -750,7 +833,7 @@ class JejakViewModel(
                         )
                     }
                 } else {
-                    val scheduleBitmap = if (isScheduleFromPhotoRequest) {
+                    val scheduleBitmap = if (isActionWithAttachmentRequest) {
                         TaskPhotoStorage.decodeBitmap(effectivePhotoPath, maxDimension = 1280)
                     } else null
                     val result = try {
@@ -761,6 +844,7 @@ class JejakViewModel(
                             subjectsById = subjectsById,
                             scheduleContext = scheduleContext,
                             photoBitmap = scheduleBitmap,
+                            attachedFile = if (isActionWithAttachmentRequest) preparedFile else null,
                         )
                     } finally {
                         scheduleBitmap?.recycle()

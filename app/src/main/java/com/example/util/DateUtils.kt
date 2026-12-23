@@ -84,6 +84,14 @@ object DateUtils {
     fun monthYearHeader(dateKey: String): String =
         monthYearFormat().format(dateKeyToCalendar(dateKey).time)
 
+    fun monthOnlyName(dateKey: String): String =
+        SimpleDateFormat("MMMM", idLocale).format(dateKeyToCalendar(dateKey).time)
+            .replaceFirstChar { it.uppercase(idLocale) }
+
+    fun dayNameAndDateShort(dateKey: String): String =
+        SimpleDateFormat("EEEE, d MMM", idLocale).format(dateKeyToCalendar(dateKey).time)
+            .replaceFirstChar { it.uppercase(idLocale) }
+
     fun fullDateLabel(dateKey: String): String =
         fullDateFormat().format(dateKeyToCalendar(dateKey).time)
 

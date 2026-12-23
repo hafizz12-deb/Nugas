@@ -8,6 +8,8 @@ import com.example.data.local.TaskEntity
 import com.example.data.local.TaskMemberEntity
 import com.example.data.local.TaskWithMembers
 import com.example.util.DateUtils
+import com.example.util.HolidayKind
+import com.example.util.IndonesianHolidays
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -155,5 +157,18 @@ class JejakCoreUnitTest {
             ),
         )
         assertEquals(listOf("Raka", "Sinta", "Budi"), task.orderedMemberNames())
+    }
+
+    @Test
+    fun `IndonesianHolidays provides December 2026 national holidays and joint leave`() {
+        val cuti = IndonesianHolidays.forDate("2026-12-24")
+        val natal = IndonesianHolidays.forDate("2026-12-25")
+        val december = IndonesianHolidays.forMonth("2026-12")
+
+        assertNotNull(cuti)
+        assertEquals(HolidayKind.CUTI_BERSAMA, cuti?.kind)
+        assertNotNull(natal)
+        assertEquals(HolidayKind.NASIONAL, natal?.kind)
+        assertEquals(2, december.size)
     }
 }

@@ -49,14 +49,16 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.outlined.AddPhotoAlternate
+import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Quiz
 import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material.icons.rounded.Check
@@ -119,6 +121,8 @@ import com.example.ui.components.QuizAttemptState
 import com.example.ui.components.QuizBuilderDialog
 import com.example.ui.components.TaskPhotoLightboxDialog
 import com.example.ui.theme.JejakThemeTokens
+import com.example.util.AssistantFileAttachment
+import com.example.util.AssistantFileStorage
 import com.example.util.TaskPhotoStorage
 import kotlinx.coroutines.launch
 import java.io.File
@@ -129,6 +133,8 @@ data class AssistantChatMessage(
     val text: String,
     val actionSummaries: List<String> = emptyList(),
     val photoPath: String? = null,
+    val fileName: String? = null,
+    val fileSizeLabel: String? = null,
     val taskTitleBadge: String? = null,
     val quiz: TaskQuiz? = null,
     val isError: Boolean = false,
@@ -162,7 +168,7 @@ fun AssistantScreen(
     onAttachTask: (Long) -> Unit,
     onClearAttachedTask: () -> Unit,
     onClearChat: () -> Unit,
-    onSendMessage: (text: String, photoPath: String?) -> Unit,
+    onSendMessage: (text: String, photoPath: String?, attachedFile: AssistantFileAttachment?) -> Unit,
     onGenerateQuiz: (topicPrompt: String, questionCount: Int) -> Unit,
     onOpenQuiz: (Long) -> Unit,
     modifier: Modifier = Modifier,
@@ -176,10 +182,25 @@ fun AssistantScreen(
 
     var input by remember { mutableStateOf(TextFieldValue("")) }
     var pendingPhotoPath by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingFilePath by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingFileName by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingFileMime by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingFileSize by rememberSaveable { mutableStateOf(0L) }
     var pendingCameraPath by rememberSaveable { mutableStateOf<String?>(null) }
     var isPickingPhoto by remember { mutableStateOf(false) }
     var photoPickerError by remember { mutableStateOf<String?>(null) }
     var showPhotoSourceMenu by remember { mutableStateOf(false) }
+
+    fun clearPendingFile(deleteInternal: Boolean) {
+        val old = pendingFilePath
+        pendingFilePath = null
+        pendingFileName = null
+        pendingFileMime = null
+        pendingFileSize = 0L
+        if (deleteInternal && !old.isNullOrBlank()) {
+            AssistantFileStorage.deleteIfInternal(context, old)
+        }
+    }
     var lightboxPhoto by remember { mutableStateOf<Pair<String, String>?>(null) }
     var showTaskPicker by remember { mutableStateOf(false) }
     var showQuizBuilder by remember { mutableStateOf(false) }
@@ -386,6 +407,7 @@ fun AssistantScreen(
             scope.launch {
                 val saved = TaskPhotoStorage.saveFromUri(context, uri)
                 if (saved != null) {
+                    clearPendingFile(deleteInternal = true)
                     val prev = pendingPhotoPath
                     pendingPhotoPath = saved
                     if (prev != null && prev != attachedTask?.task?.photoPath) {
@@ -394,6 +416,46 @@ fun AssistantScreen(
                 } else {
                     photoPickerError = "Gagal membaca gambar dari galeri. Coba pilih foto lain (maks. 20 MB)."
                 }
+                isPickingPhoto = false
+            }
+        }
+    }
+
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            isPickingPhoto = true
+            photoPickerError = null
+            scope.launch {
+                AssistantFileStorage.importFromUri(context, uri)
+                    .onSuccess { attachment ->
+                        if (attachment.isImage) {
+                            clearPendingFile(deleteInternal = true)
+                            val prev = pendingPhotoPath
+                            pendingPhotoPath = attachment.localPath
+                            if (prev != null && prev != attachedTask?.task?.photoPath) {
+                                TaskPhotoStorage.deleteIfInternal(context, prev)
+                            }
+                        } else {
+                            val prevPhoto = pendingPhotoPath
+                            pendingPhotoPath = null
+                            if (prevPhoto != null && prevPhoto != attachedTask?.task?.photoPath) {
+                                TaskPhotoStorage.deleteIfInternal(context, prevPhoto)
+                            }
+                            val prevFile = pendingFilePath
+                            pendingFilePath = attachment.localPath
+                            pendingFileName = attachment.displayName
+                            pendingFileMime = attachment.mimeType
+                            pendingFileSize = attachment.sizeBytes
+                            if (prevFile != null && prevFile != attachment.localPath) {
+                                AssistantFileStorage.deleteIfInternal(context, prevFile)
+                            }
+                        }
+                    }
+                    .onFailure { err ->
+                        photoPickerError = err.message ?: "Gagal membaca file yang dipilih."
+                    }
                 isPickingPhoto = false
             }
         }
@@ -411,6 +473,7 @@ fun AssistantScreen(
             scope.launch {
                 val saved = TaskPhotoStorage.saveFromCameraFile(context, file)
                 if (saved != null) {
+                    clearPendingFile(deleteInternal = true)
                     val prev = pendingPhotoPath
                     pendingPhotoPath = saved
                     if (prev != null && prev != attachedTask?.task?.photoPath) {
@@ -433,17 +496,31 @@ fun AssistantScreen(
     }
 
     val effectivePhotoPath = pendingPhotoPath ?: attachedTask?.task?.photoPath
-    val canSend = (input.text.isNotBlank() || !effectivePhotoPath.isNullOrBlank()) && !isLoading && !isPickingPhoto
+    val hasPendingFile = !pendingFilePath.isNullOrBlank() && !pendingFileName.isNullOrBlank()
+    val canSend = (input.text.isNotBlank() || !effectivePhotoPath.isNullOrBlank() || hasPendingFile) &&
+        !isLoading && !isPickingPhoto
 
     fun send(overrideText: String? = null) {
         if (isListening) stopListening()
         val text = (overrideText ?: input.text).trim()
-        if ((text.isEmpty() && effectivePhotoPath.isNullOrBlank()) || isLoading || isPickingPhoto) return
+        if ((text.isEmpty() && effectivePhotoPath.isNullOrBlank() && !hasPendingFile) || isLoading || isPickingPhoto) return
         val photoToSend = pendingPhotoPath
+        val fileToSend = if (hasPendingFile) {
+            AssistantFileAttachment(
+                localPath = pendingFilePath!!,
+                displayName = pendingFileName!!,
+                mimeType = pendingFileMime ?: "application/octet-stream",
+                sizeBytes = pendingFileSize,
+                isImage = false,
+            )
+        } else {
+            null
+        }
         if (overrideText == null) input = TextFieldValue("")
         pendingPhotoPath = null
+        clearPendingFile(deleteInternal = false)
         photoPickerError = null
-        onSendMessage(text, photoToSend)
+        onSendMessage(text, photoToSend, fileToSend)
     }
 
     Column(
@@ -637,7 +714,7 @@ fun AssistantScreen(
                             text = if (attachedTask != null) {
                                 "Terhubung ke \"${attachedTask.task.title}\". Minta penjelasan langkah demi langkah atau langsung buat latihan soal pilihan ganda."
                             } else {
-                                "Atur tugas, edit jadwal pelajaran, seragam, piket, kas, kehadiran & ujian lewat chat, atau foto jadwalmu."
+                                "Atur tugas, edit jadwal pelajaran, seragam, piket, kas, kehadiran & ujian lewat chat, atau unggah foto & file materi/jadwal."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -776,8 +853,8 @@ fun AssistantScreen(
             }
         }
 
-        // Context Banner (linked task and/or in-chat selected photo)
-        if (attachedTask != null || pendingPhotoPath != null) {
+        // Context Banner (linked task, pending photo, and/or pending file)
+        if (attachedTask != null || pendingPhotoPath != null || hasPendingFile) {
             HairlineRule()
             Row(
                 modifier = Modifier
@@ -791,7 +868,25 @@ fun AssistantScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 val thumbPath = pendingPhotoPath ?: attachedTask?.task?.photoPath
-                if (!thumbPath.isNullOrBlank()) {
+                if (hasPendingFile) {
+                    val isPdf = pendingFileMime == "application/pdf" ||
+                        pendingFileName.orEmpty().endsWith(".pdf", ignoreCase = true)
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(ext.brassContainer.copy(alpha = 0.72f))
+                            .border(1.dp, ext.brass.copy(alpha = 0.45f), RoundedCornerShape(8.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (isPdf) Icons.Outlined.PictureAsPdf else Icons.Outlined.Description,
+                            contentDescription = "File terlampir",
+                            tint = ext.brass,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                } else if (!thumbPath.isNullOrBlank()) {
                     LocalTaskPhoto(
                         photoPath = thumbPath,
                         contentDescription = "Foto terlampir",
@@ -826,7 +921,7 @@ fun AssistantScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (attachedTaskSubject != null) {
+                        if (attachedTaskSubject != null && !hasPendingFile) {
                             Box(
                                 modifier = Modifier
                                     .size(7.dp)
@@ -835,12 +930,20 @@ fun AssistantScreen(
                             )
                         }
                         MonoEyebrow(
-                            text = if (pendingPhotoPath != null) "Foto tambahan terlampir" else "Terhubung ke tugas",
+                            text = when {
+                                hasPendingFile -> "File terlampir"
+                                pendingPhotoPath != null -> "Foto tambahan terlampir"
+                                else -> "Terhubung ke tugas"
+                            },
                             color = ext.brass,
                         )
                     }
                     Text(
-                        text = attachedTask?.task?.title ?: "Siap dianalisis bersama pesanmu",
+                        text = if (hasPendingFile) {
+                            "${pendingFileName.orEmpty()} · ${AssistantFileStorage.formatFileSize(pendingFileSize)}"
+                        } else {
+                            attachedTask?.task?.title ?: "Siap dianalisis bersama pesanmu"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onBackground,
                         maxLines = 1,
@@ -849,14 +952,16 @@ fun AssistantScreen(
                 }
                 IconButton(
                     onClick = {
-                        if (pendingPhotoPath != null) {
-                            val old = pendingPhotoPath
-                            pendingPhotoPath = null
-                            if (old != attachedTask?.task?.photoPath) {
-                                TaskPhotoStorage.deleteIfInternal(context, old)
+                        when {
+                            hasPendingFile -> clearPendingFile(deleteInternal = true)
+                            pendingPhotoPath != null -> {
+                                val old = pendingPhotoPath
+                                pendingPhotoPath = null
+                                if (old != attachedTask?.task?.photoPath) {
+                                    TaskPhotoStorage.deleteIfInternal(context, old)
+                                }
                             }
-                        } else {
-                            onClearAttachedTask()
+                            else -> onClearAttachedTask()
                         }
                     },
                     modifier = Modifier.testTag("assistant_detach_button"),
@@ -978,9 +1083,9 @@ fun AssistantScreen(
                         )
                     } else {
                         Icon(
-                            imageVector = Icons.Outlined.AddPhotoAlternate,
-                            contentDescription = "Lampirkan foto soal",
-                            tint = if (pendingPhotoPath != null) ext.brass else MaterialTheme.colorScheme.onSurfaceVariant,
+                            imageVector = Icons.Outlined.AttachFile,
+                            contentDescription = "Lampirkan file atau foto",
+                            tint = if (pendingPhotoPath != null || hasPendingFile) ext.brass else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -990,7 +1095,30 @@ fun AssistantScreen(
                     containerColor = MaterialTheme.colorScheme.surfaceContainer,
                 ) {
                     DropdownMenuItem(
-                        text = { Text("Pilih dari galeri") },
+                        text = { Text("Unggah dokumen / file") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Description,
+                                contentDescription = null,
+                            )
+                        },
+                        onClick = {
+                            showPhotoSourceMenu = false
+                            filePickerLauncher.launch(
+                                arrayOf(
+                                    "application/pdf",
+                                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                                    "text/*",
+                                    "application/json",
+                                    "audio/*",
+                                    "image/*",
+                                ),
+                            )
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Pilih foto dari galeri") },
                         leadingIcon = {
                             Icon(
                                 imageVector = Icons.Outlined.PhotoLibrary,
@@ -1341,6 +1469,43 @@ private fun ChatBubble(
                             onOpenPhoto(msg.photoPath, msg.taskTitleBadge ?: "Lampiran foto")
                         },
                 )
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+            if (!msg.fileName.isNullOrBlank()) {
+                val isPdf = msg.fileName.endsWith(".pdf", ignoreCase = true)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .border(1.dp, ext.brass.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isPdf) Icons.Outlined.PictureAsPdf else Icons.Outlined.Description,
+                        contentDescription = null,
+                        tint = ext.brass,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = msg.fileName,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!msg.fileSizeLabel.isNullOrBlank()) {
+                            Text(
+                                text = msg.fileSizeLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
                 Spacer(modifier = Modifier.height(8.dp))
             }
             if (msg.isError) {

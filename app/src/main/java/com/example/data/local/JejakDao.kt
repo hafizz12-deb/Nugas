@@ -136,6 +136,20 @@ interface JejakDao {
     @Query("DELETE FROM schedule_slots WHERE id = :slotId")
     suspend fun deleteScheduleSlotById(slotId: Long)
 
+    @Query("DELETE FROM schedule_slots")
+    suspend fun clearAllScheduleSlots()
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertScheduleSlots(slots: List<ScheduleSlotEntity>)
+
+    @Transaction
+    suspend fun replaceAllScheduleSlots(slots: List<ScheduleSlotEntity>) {
+        clearAllScheduleSlots()
+        if (slots.isNotEmpty()) {
+            insertScheduleSlots(slots)
+        }
+    }
+
     // Daily Schedule Metadata (Seragam, Piket, Uang Kas)
     @Query("SELECT * FROM day_schedule_meta ORDER BY dayOfWeek ASC")
     fun observeDayScheduleMeta(): Flow<List<DayScheduleMetaEntity>>

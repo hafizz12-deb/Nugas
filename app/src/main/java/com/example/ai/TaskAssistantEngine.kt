@@ -8,10 +8,12 @@ import com.example.data.local.ExamEntity
 import com.example.data.local.ScheduleSlotEntity
 import com.example.data.local.TaskWithMembers
 import com.example.util.DateUtils
+import com.example.util.PreparedGeminiFile
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.InlineDataPart
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.Schema
@@ -336,10 +338,10 @@ class TaskAssistantEngine {
         text(
             """
             Kamu adalah tutor belajar pribadi yang sabar, teliti, dan suportif di aplikasi Nugas (Bahasa Indonesia).
-            Tugasmu adalah membantu pelajar memahami dan menyelesaikan tugas atau soal dari foto/catatan yang dilampirkan.
+            Tugasmu adalah membantu pelajar memahami dan menyelesaikan tugas, soal, atau materi dari foto maupun file/dokumen yang dilampirkan (PDF, DOCX, PPTX, teks, audio).
             Aturan penting:
             1. Selalu jawab dalam Bahasa Indonesia yang jelas, terstruktur, dan mudah diikuti.
-            2. Jika ada foto soal, catatan papan tulis, atau lembar kerja: baca dengan teliti terlebih dahulu, tuliskan ulang inti soal singkat jika membantu, lalu jelaskan langkah penyelesaian secara bertahap hingga jawaban akhir.
+            2. Jika ada foto soal, catatan papan tulis, lembar kerja, atau file dokumen: baca dengan teliti terlebih dahulu, tuliskan ulang inti soal/poin penting singkat jika membantu, lalu jelaskan langkah penyelesaian atau ringkasan secara bertahap.
             3. Gunakan teks polos yang rapi (baris baru, nomor 1, 2, 3, dan simbol matematika sederhana seperti ×, ÷, ², √, =). Hindari tanda markdown berlebihan seperti ** atau ##.
             4. Jika gambar kurang jelas atau terpotong, sebutkan bagian mana yang sulit terbaca dan sarankan cara memfoto ulang yang lebih jelas.
             5. Di akhir jawaban, berikan 1 tips singkat agar pengguna benar-benar paham konsepnya.
@@ -393,7 +395,7 @@ class TaskAssistantEngine {
         text(
             """
             Kamu adalah pembuat kuis latihan sekolah di aplikasi Nugas (Bahasa Indonesia).
-            Tugasmu adalah membuat kuis pilihan ganda berkualitas tinggi dari konteks tugas, topik yang diketik pengguna, dan/atau foto soal/catatan yang dilampirkan.
+            Tugasmu adalah membuat kuis pilihan ganda berkualitas tinggi dari konteks tugas, topik yang diketik pengguna, foto soal/catatan, dan/atau file dokumen yang dilampirkan.
             Aturan penting:
             1. Seluruh teks wajib dalam Bahasa Indonesia yang jelas, ramah pelajar, dan akurat.
             2. Setiap soal harus memiliki TEPAT 4 pilihan jawaban yang masuk akal (tanpa awalan "A.", "B.", dsb.), dengan tepat 1 jawaban benar (correctIndex 0..3).
@@ -535,6 +537,7 @@ class TaskAssistantEngine {
         subjectsById: Map<Long, String> = emptyMap(),
         scheduleContext: ScheduleAssistantContext? = null,
         photoBitmap: Bitmap? = null,
+        attachedFile: PreparedGeminiFile? = null,
     ): AssistantResult {
         val now = Date()
         val nowLabel = SimpleDateFormat("EEEE, yyyy-MM-dd HH:mm", Locale.forLanguageTag("id-ID")).format(now)
@@ -593,12 +596,28 @@ class TaskAssistantEngine {
             if (photoBitmap != null) {
                 appendLine("Catatan: pengguna melampirkan foto (bisa berupa foto jadwal pelajaran/ujian atau catatan). Baca dengan teliti untuk menjalankan aksi yang diminta.")
             }
+            if (attachedFile != null) {
+                val fileLabel = when (attachedFile) {
+                    is PreparedGeminiFile.InlineBytes -> attachedFile.displayName
+                    is PreparedGeminiFile.ExtractedText -> attachedFile.displayName
+                }
+                appendLine("Catatan: pengguna melampirkan file \"$fileLabel\". Gunakan isi file tersebut untuk menjalankan aksi atau menjawab pertanyaan.")
+            }
             appendLine("Pesan terbaru pengguna: $userMessage")
         }
 
         val prompt = content {
             if (photoBitmap != null) {
                 image(photoBitmap)
+            }
+            when (attachedFile) {
+                is PreparedGeminiFile.InlineBytes -> {
+                    part(InlineDataPart(attachedFile.bytes, attachedFile.mimeType, attachedFile.displayName))
+                }
+                is PreparedGeminiFile.ExtractedText -> {
+                    text("Isi file terlampir (${attachedFile.displayName}):\n${attachedFile.text}")
+                }
+                null -> Unit
             }
             text(promptText)
         }
@@ -700,6 +719,7 @@ class TaskAssistantEngine {
         historySummary: String,
         scheduleContext: ScheduleAssistantContext? = null,
         subjectsById: Map<Long, String> = emptyMap(),
+        attachedFile: PreparedGeminiFile? = null,
         onPartialText: (String) -> Unit,
     ): String {
         val promptText = buildString {
@@ -727,12 +747,29 @@ class TaskAssistantEngine {
                 appendLine(historySummary)
                 appendLine()
             }
+            if (attachedFile != null) {
+                val fileLabel = when (attachedFile) {
+                    is PreparedGeminiFile.InlineBytes -> attachedFile.displayName
+                    is PreparedGeminiFile.ExtractedText -> attachedFile.displayName
+                }
+                appendLine("File terlampir: $fileLabel")
+                appendLine()
+            }
             appendLine("Pertanyaan pengguna: $userMessage")
         }
 
         val prompt = content {
             if (photoBitmap != null) {
                 image(photoBitmap)
+            }
+            when (attachedFile) {
+                is PreparedGeminiFile.InlineBytes -> {
+                    part(InlineDataPart(attachedFile.bytes, attachedFile.mimeType, attachedFile.displayName))
+                }
+                is PreparedGeminiFile.ExtractedText -> {
+                    text("Isi file terlampir (${attachedFile.displayName}):\n${attachedFile.text}")
+                }
+                null -> Unit
             }
             text(promptText)
         }
@@ -768,6 +805,7 @@ class TaskAssistantEngine {
         subjectName: String?,
         photoBitmap: Bitmap?,
         questionCount: Int = 5,
+        attachedFile: PreparedGeminiFile? = null,
     ): TaskQuiz {
         val safeCount = questionCount.coerceIn(3, 8)
         val promptText = buildString {
@@ -786,15 +824,24 @@ class TaskAssistantEngine {
                 appendLine()
                 appendLine("Fokus materi / permintaan pengguna: $topicPrompt")
             }
-            if (photoBitmap != null) {
+            if (photoBitmap != null || attachedFile != null) {
                 appendLine()
-                appendLine("Gunakan juga materi atau soal pada foto terlampir sebagai inspirasi utama pembuatan kuis yang relevan (buat soal latihan serupa yang menguji pemahaman konsepnya).")
+                appendLine("Gunakan materi atau soal pada lampiran (foto/dokumen) sebagai inspirasi utama pembuatan kuis yang relevan (buat soal latihan serupa yang menguji pemahaman konsepnya).")
             }
         }
 
         val prompt = content {
             if (photoBitmap != null) {
                 image(photoBitmap)
+            }
+            when (attachedFile) {
+                is PreparedGeminiFile.InlineBytes -> {
+                    part(InlineDataPart(attachedFile.bytes, attachedFile.mimeType, attachedFile.displayName))
+                }
+                is PreparedGeminiFile.ExtractedText -> {
+                    text("Isi file terlampir (${attachedFile.displayName}):\n${attachedFile.text}")
+                }
+                null -> Unit
             }
             text(promptText)
         }

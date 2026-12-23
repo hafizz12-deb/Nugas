@@ -243,6 +243,10 @@ class JejakRepository(private val dao: JejakDao) {
         dao.deleteScheduleSlotById(slotId)
     }
 
+    suspend fun replaceAllScheduleSlots(slots: List<ScheduleSlotEntity>) {
+        dao.replaceAllScheduleSlots(slots)
+    }
+
     // Day Metadata (Seragam, Piket, Uang Kas)
     suspend fun saveDayUniform(dayOfWeek: Int, uniform: String) {
         val existing = dao.getDayScheduleMeta(dayOfWeek) ?: DayScheduleMetaEntity(dayOfWeek = dayOfWeek)

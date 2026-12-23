@@ -32,4 +32,7 @@
     <string name="empty_journal_desc">Tulis beberapa kalimat tentang hari ini — pikiran sederhana pun layak disimpan.</string>
     <string name="local_storage_note">Semua kebiasaan, tugas, dan jurnal tersimpan lokal di perangkat tanpa perlu login. Hanya pesan ke Asisten AI yang diproses lewat cloud untuk mengatur tugas Anda.</string>
     <string name="editorial_artwork_desc">Ilustrasi meja jurnal terbuka dengan secangkir teh hangat dan tangkai daun kering</string>
+    <string name="startup_eyebrow">Jurnal &amp; Tugas Sekolah</string>
+    <string name="startup_status">Menyiapkan ruang belajarmu...</string>
+    <string name="startup_logo_desc">Logo Nugas</string>
 </resources>

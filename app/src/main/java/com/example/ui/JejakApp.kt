@@ -2,9 +2,12 @@ package com.example.ui
 
 import android.Manifest
 import android.os.Build
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -61,7 +64,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,6 +90,7 @@ import com.example.notifications.TaskReminderScheduler
 import com.example.ui.components.EditorialBackdrop
 import com.example.ui.components.QuizAttemptState
 import com.example.ui.components.SettingsSheet
+import com.example.ui.components.StartupLoadingOverlay
 import com.example.ui.components.TaskDetailSheet
 import com.example.ui.components.TaskEditorSheet
 import com.example.ui.components.TaskQuizDialog
@@ -94,6 +100,8 @@ import com.example.ui.screens.TasksScreen
 import com.example.ui.screens.TodayScreen
 import com.example.ui.theme.JejakThemeTokens
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val ROUTE_TODAY = "today"
 private const val ROUTE_TASKS = "tasks"
@@ -127,12 +135,37 @@ fun JejakApp(viewModel: JejakViewModel) {
     var visitedRoutes by remember { mutableStateOf(setOf(ROUTE_TODAY)) }
 
     val isDarkMode by viewModel.isDarkMode.collectAsStateWithLifecycle()
+    val isStartupReady by viewModel.isStartupReady.collectAsStateWithLifecycle()
     val activeQuizId by viewModel.activeQuizId.collectAsStateWithLifecycle()
+
+    var showStartupSplash by rememberSaveable { mutableStateOf(true) }
+    val splashExitProgress = remember { Animatable(if (showStartupSplash) 0f else 1f) }
 
     var detailTaskId by remember { mutableStateOf<Long?>(null) }
     var showTaskSheet by remember { mutableStateOf(false) }
     var editingTask by remember { mutableStateOf<TaskWithMembers?>(null) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(showStartupSplash) {
+        if (!showStartupSplash) return@LaunchedEffect
+        val startMs = SystemClock.elapsedRealtime()
+        withTimeoutOrNull(2200L) {
+            snapshotFlow { isStartupReady }.first { it }
+        }
+        val elapsed = SystemClock.elapsedRealtime() - startMs
+        val remaining = 1000L - elapsed
+        if (remaining > 0L) {
+            delay(remaining)
+        }
+        splashExitProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(
+                durationMillis = 420,
+                easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f),
+            ),
+        )
+        showStartupSplash = false
+    }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -158,8 +191,9 @@ fun JejakApp(viewModel: JejakViewModel) {
         }
     }
 
-    // Keep cold start instant on Hari Ini, then pre-warm remaining 3 tabs one by one when idle.
-    LaunchedEffect(Unit) {
+    // Keep the 1s startup animation fluid, then pre-warm remaining 3 tabs smoothly in background.
+    LaunchedEffect(showStartupSplash) {
+        if (showStartupSplash) return@LaunchedEffect
         val prewarmOrder = listOf(ROUTE_TASKS, ROUTE_SCHEDULE, ROUTE_ASSISTANT)
         for (route in prewarmOrder) {
             withFrameNanos { }
@@ -200,8 +234,21 @@ fun JejakApp(viewModel: JejakViewModel) {
     }
 
     EditorialBackdrop {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val useRail = maxWidth >= 600.dp
+        Box(modifier = Modifier.fillMaxSize()) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        if (showStartupSplash) {
+                            val p = splashExitProgress.value.coerceIn(0f, 1f)
+                            alpha = p
+                            val zoomScale = 0.96f + 0.04f * p
+                            scaleX = zoomScale
+                            scaleY = zoomScale
+                        }
+                    },
+            ) {
+                val useRail = maxWidth >= 600.dp
 
             Row(modifier = Modifier.fillMaxSize()) {
                 if (useRail) {
@@ -356,6 +403,14 @@ fun JejakApp(viewModel: JejakViewModel) {
                         }
                     }
                 }
+            }
+            }
+
+            if (showStartupSplash) {
+                StartupLoadingOverlay(
+                    exitProgress = splashExitProgress.value,
+                    modifier = Modifier.zIndex(50f),
+                )
             }
         }
     }
@@ -588,6 +643,12 @@ private fun ScheduleTabRoute(
             }
         },
         onDeleteSlot = remember(viewModel) { { viewModel.deleteScheduleSlot(it) } },
+        onExportScheduleJson = remember(viewModel) { { viewModel.exportScheduleJson() } },
+        onImportScheduleJson = remember(viewModel) {
+            { rawJson: String, onComplete: (Result<Int>) -> Unit ->
+                viewModel.importScheduleJson(rawJson, onComplete)
+            }
+        },
         onSaveUniform = remember(viewModel) { { dow: Int, uniform: String -> viewModel.saveDayUniform(dow, uniform) } },
         onSavePiket = remember(viewModel) { { dow: Int, piket: String -> viewModel.saveDayPiket(dow, piket) } },
         onSaveKas = remember(viewModel) { { dow: Int, amount: Int -> viewModel.saveDayKas(dow, amount) } },
@@ -627,8 +688,8 @@ private fun AssistantTabRoute(
         onClearAttachedTask = remember(viewModel) { { viewModel.clearAttachedAssistantTask() } },
         onClearChat = remember(viewModel) { { viewModel.clearAssistantChat() } },
         onSendMessage = remember(viewModel) {
-            { text: String, photoPath: String? ->
-                viewModel.sendAssistantMessage(text, photoPath)
+            { text: String, photoPath: String?, attachedFile ->
+                viewModel.sendAssistantMessage(text, photoPath, attachedFile)
             }
         },
         onGenerateQuiz = remember(viewModel) {
