@@ -5,9 +5,7 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -58,6 +56,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -78,6 +77,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.local.TaskWithMembers
@@ -123,9 +123,8 @@ fun JejakApp(viewModel: JejakViewModel) {
 
     // Immediate local route state eliminates NavController backstack/state-save lag on tab taps.
     var currentRoute by remember { mutableStateOf(ROUTE_TODAY) }
-    var previousRoute by remember { mutableStateOf<String?>(null) }
+    var previousIndex by remember { mutableIntStateOf(0) }
     var visitedRoutes by remember { mutableStateOf(setOf(ROUTE_TODAY)) }
-    val transitionProgress = remember { Animatable(1f) }
 
     val isDarkMode by viewModel.isDarkMode.collectAsStateWithLifecycle()
     val activeQuizId by viewModel.activeQuizId.collectAsStateWithLifecycle()
@@ -152,22 +151,10 @@ fun JejakApp(viewModel: JejakViewModel) {
     val selectTab: (String) -> Unit = remember {
         { target ->
             if (target != currentRoute) {
-                previousRoute = currentRoute
+                previousIndex = topDestinationIndexByRoute[currentRoute] ?: 0
                 visitedRoutes = visitedRoutes + target
                 currentRoute = target
             }
-        }
-    }
-
-    // Animate transition smoothly whenever active route changes (cancels prior animation on rapid taps).
-    LaunchedEffect(currentRoute) {
-        if (previousRoute != null && previousRoute != currentRoute) {
-            transitionProgress.snapTo(0f)
-            transitionProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
-            )
-            previousRoute = null
         }
     }
 
@@ -273,18 +260,16 @@ fun JejakApp(viewModel: JejakViewModel) {
                             .clipToBounds(),
                         contentAlignment = Alignment.TopCenter,
                     ) {
-                        val fromIdx = previousRoute?.let { topDestinationIndexByRoute[it] } ?: -1
-                        val toIdx = topDestinationIndexByRoute[currentRoute] ?: 0
-                        val movingForward = toIdx >= fromIdx
+                        val currentIndex = topDestinationIndexByRoute[currentRoute] ?: 0
 
-                        // Persistent GPU-layered tab slots: zero teardown, zero recomposition, zero delay.
+                        // Persistent GPU-layered tab slots: zero teardown, zero recomposition, zero flicker.
                         PersistentTabSlot(
                             route = ROUTE_TODAY,
+                            tabIndex = 0,
                             isVisited = ROUTE_TODAY in visitedRoutes,
-                            activeRoute = currentRoute,
-                            previousRoute = previousRoute,
-                            movingForward = movingForward,
-                            progressProvider = { transitionProgress.value },
+                            isSelected = currentRoute == ROUTE_TODAY,
+                            currentIndex = currentIndex,
+                            previousIndex = previousIndex,
                         ) {
                             TodayTabRoute(
                                 viewModel = viewModel,
@@ -299,11 +284,11 @@ fun JejakApp(viewModel: JejakViewModel) {
 
                         PersistentTabSlot(
                             route = ROUTE_TASKS,
+                            tabIndex = 1,
                             isVisited = ROUTE_TASKS in visitedRoutes,
-                            activeRoute = currentRoute,
-                            previousRoute = previousRoute,
-                            movingForward = movingForward,
-                            progressProvider = { transitionProgress.value },
+                            isSelected = currentRoute == ROUTE_TASKS,
+                            currentIndex = currentIndex,
+                            previousIndex = previousIndex,
                         ) {
                             TasksTabRoute(
                                 viewModel = viewModel,
@@ -317,11 +302,11 @@ fun JejakApp(viewModel: JejakViewModel) {
 
                         PersistentTabSlot(
                             route = ROUTE_SCHEDULE,
+                            tabIndex = 2,
                             isVisited = ROUTE_SCHEDULE in visitedRoutes,
-                            activeRoute = currentRoute,
-                            previousRoute = previousRoute,
-                            movingForward = movingForward,
-                            progressProvider = { transitionProgress.value },
+                            isSelected = currentRoute == ROUTE_SCHEDULE,
+                            currentIndex = currentIndex,
+                            previousIndex = previousIndex,
                         ) {
                             ScheduleTabRoute(
                                 viewModel = viewModel,
@@ -333,11 +318,11 @@ fun JejakApp(viewModel: JejakViewModel) {
 
                         PersistentTabSlot(
                             route = ROUTE_ASSISTANT,
+                            tabIndex = 3,
                             isVisited = ROUTE_ASSISTANT in visitedRoutes,
-                            activeRoute = currentRoute,
-                            previousRoute = previousRoute,
-                            movingForward = movingForward,
-                            progressProvider = { transitionProgress.value },
+                            isSelected = currentRoute == ROUTE_ASSISTANT,
+                            currentIndex = currentIndex,
+                            previousIndex = previousIndex,
                         ) {
                             AssistantTabRoute(
                                 viewModel = viewModel,
@@ -478,50 +463,51 @@ fun JejakApp(viewModel: JejakViewModel) {
 
 /**
  * Keeps a tab screen alive in composition while skipping placement (draw + touch + focus)
- * whenever it is completely hidden. During tab transitions, animates purely on a GPU layer.
+ * whenever it is completely hidden. Uses per-tab [animateFloatAsState] read inside GPU
+ * graphicsLayer lambdas so Frame 1 never flashes or jumps when switching tabs.
  */
 @Composable
 private fun PersistentTabSlot(
     route: String,
+    tabIndex: Int,
     isVisited: Boolean,
-    activeRoute: String,
-    previousRoute: String?,
-    movingForward: Boolean,
-    progressProvider: () -> Float,
+    isSelected: Boolean,
+    currentIndex: Int,
+    previousIndex: Int,
     content: @Composable () -> Unit,
 ) {
     if (!isVisited) return
 
-    val showSlot = route == activeRoute || (route == previousRoute && previousRoute != activeRoute)
+    val visibilityState = animateFloatAsState(
+        targetValue = if (isSelected) 1f else 0f,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "tabVisibility_$route",
+    )
+    val isPlaced by remember(isSelected) {
+        derivedStateOf { isSelected || visibilityState.value > 0.001f }
+    }
+    val slideSign = if (isSelected) {
+        if (tabIndex >= previousIndex) 1f else -1f
+    } else {
+        if (tabIndex < currentIndex) -1f else 1f
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .zIndex(if (isSelected) 1f else 0f)
             .layout { measurable, constraints ->
                 val placeable = measurable.measure(constraints)
                 layout(placeable.width, placeable.height) {
-                    if (!showSlot) {
+                    if (!isPlaced) {
                         // Hidden tab: stays warm in memory, zero GPU draw calls, zero touch interception.
                         return@layout
                     }
-                    val slideSpan = placeable.width * 0.055f
-                    val isIncoming = route == activeRoute
-                    val hasPrevious = previousRoute != null
+                    val slideSpan = placeable.width * 0.045f
                     placeable.placeWithLayer(x = 0, y = 0) {
-                        val progress = progressProvider()
-                        if (isIncoming) {
-                            if (hasPrevious && progress < 1f) {
-                                alpha = progress
-                                translationX = (if (movingForward) 1f else -1f) * slideSpan * (1f - progress)
-                            } else {
-                                alpha = 1f
-                                translationX = 0f
-                            }
-                        } else {
-                            // Outgoing tab
-                            alpha = (1f - progress).coerceIn(0f, 1f)
-                            translationX = (if (movingForward) -1f else 1f) * slideSpan * progress
-                        }
+                        val p = visibilityState.value
+                        alpha = p
+                        translationX = slideSign * slideSpan * (1f - p)
                     }
                 }
             },
