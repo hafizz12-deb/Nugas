@@ -2,8 +2,10 @@ package com.example.ui
 
 import android.Manifest
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -11,8 +13,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -51,21 +53,25 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -73,11 +79,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.navigation.NavGraph.Companion.findStartDestination
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.composable
-import androidx.navigation.compose.currentBackStackEntryAsState
-import androidx.navigation.compose.rememberNavController
 import com.example.R
 import com.example.data.local.TaskWithMembers
 import com.example.notifications.TaskReminderScheduler
@@ -92,6 +93,7 @@ import com.example.ui.screens.ScheduleScreen
 import com.example.ui.screens.TasksScreen
 import com.example.ui.screens.TodayScreen
 import com.example.ui.theme.JejakThemeTokens
+import kotlinx.coroutines.delay
 
 private const val ROUTE_TODAY = "today"
 private const val ROUTE_TASKS = "tasks"
@@ -118,9 +120,12 @@ private val topDestinationIndexByRoute = topDestinations.mapIndexed { idx, dest 
 @Composable
 fun JejakApp(viewModel: JejakViewModel) {
     val context = LocalContext.current
-    val navController = rememberNavController()
-    val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = backStackEntry?.destination?.route ?: ROUTE_TODAY
+
+    // Immediate local route state eliminates NavController backstack/state-save lag on tab taps.
+    var currentRoute by remember { mutableStateOf(ROUTE_TODAY) }
+    var previousRoute by remember { mutableStateOf<String?>(null) }
+    var visitedRoutes by remember { mutableStateOf(setOf(ROUTE_TODAY)) }
+    val transitionProgress = remember { Animatable(1f) }
 
     val isDarkMode by viewModel.isDarkMode.collectAsStateWithLifecycle()
     val activeQuizId by viewModel.activeQuizId.collectAsStateWithLifecycle()
@@ -144,19 +149,68 @@ fun JejakApp(viewModel: JejakViewModel) {
         }
     }
 
-    val navigateTop = remember(navController) {
-        { route: String ->
-            navController.navigate(route) {
-                popUpTo(navController.graph.findStartDestination().id) {
-                    saveState = true
-                }
-                launchSingleTop = true
-                restoreState = true
+    val selectTab: (String) -> Unit = remember {
+        { target ->
+            if (target != currentRoute) {
+                previousRoute = currentRoute
+                visitedRoutes = visitedRoutes + target
+                currentRoute = target
             }
         }
     }
 
+    // Animate transition smoothly whenever active route changes (cancels prior animation on rapid taps).
+    LaunchedEffect(currentRoute) {
+        if (previousRoute != null && previousRoute != currentRoute) {
+            transitionProgress.snapTo(0f)
+            transitionProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
+            )
+            previousRoute = null
+        }
+    }
+
+    // Keep cold start instant on Hari Ini, then pre-warm remaining 3 tabs one by one when idle.
+    LaunchedEffect(Unit) {
+        val prewarmOrder = listOf(ROUTE_TASKS, ROUTE_SCHEDULE, ROUTE_ASSISTANT)
+        for (route in prewarmOrder) {
+            withFrameNanos { }
+            delay(140L)
+            if (route !in visitedRoutes) {
+                visitedRoutes = visitedRoutes + route
+            }
+        }
+    }
+
+    // Return to Hari Ini on system back from secondary tabs.
+    BackHandler(enabled = currentRoute != ROUTE_TODAY) {
+        selectTab(ROUTE_TODAY)
+    }
+
     val toggleTheme = remember(viewModel) { { viewModel.toggleTheme() } }
+    val onOpenSettings = remember { { showSettingsSheet = true } }
+    val onOpenTasks = remember { { selectTab(ROUTE_TASKS) } }
+    val onOpenTaskDetailById = remember { { taskId: Long -> detailTaskId = taskId } }
+    val onOpenSchedule = remember(viewModel) {
+        { dayOfWeek: Int? ->
+            if (dayOfWeek != null) viewModel.selectScheduleDay(dayOfWeek)
+            selectTab(ROUTE_SCHEDULE)
+        }
+    }
+    val onOpenAssistantWithPerm = remember(requestNotifPermissionIfNeeded) {
+        {
+            requestNotifPermissionIfNeeded()
+            selectTab(ROUTE_ASSISTANT)
+        }
+    }
+    val onOpenAssistantPlain = remember { { selectTab(ROUTE_ASSISTANT) } }
+    val onAddTaskClick = remember {
+        {
+            editingTask = null
+            showTaskSheet = true
+        }
+    }
 
     EditorialBackdrop {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -173,7 +227,7 @@ fun JejakApp(viewModel: JejakViewModel) {
                             val selected = currentRoute == dest.route
                             NavigationRailItem(
                                 selected = selected,
-                                onClick = { if (!selected) navigateTop(dest.route) },
+                                onClick = { selectTab(dest.route) },
                                 icon = {
                                     Icon(
                                         imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
@@ -207,19 +261,102 @@ fun JejakApp(viewModel: JejakViewModel) {
                             FloatingPillNavigationBar(
                                 destinations = topDestinations,
                                 currentRoute = currentRoute,
-                                onNavigate = { route ->
-                                    if (currentRoute != route) navigateTop(route)
-                                },
+                                onNavigate = selectTab,
                             )
                         }
                     },
-                    floatingActionButton = {
-                        if (currentRoute == ROUTE_TASKS) {
+                ) { innerPadding ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                            .clipToBounds(),
+                        contentAlignment = Alignment.TopCenter,
+                    ) {
+                        val fromIdx = previousRoute?.let { topDestinationIndexByRoute[it] } ?: -1
+                        val toIdx = topDestinationIndexByRoute[currentRoute] ?: 0
+                        val movingForward = toIdx >= fromIdx
+
+                        // Persistent GPU-layered tab slots: zero teardown, zero recomposition, zero delay.
+                        PersistentTabSlot(
+                            route = ROUTE_TODAY,
+                            isVisited = ROUTE_TODAY in visitedRoutes,
+                            activeRoute = currentRoute,
+                            previousRoute = previousRoute,
+                            movingForward = movingForward,
+                            progressProvider = { transitionProgress.value },
+                        ) {
+                            TodayTabRoute(
+                                viewModel = viewModel,
+                                isDarkMode = isDarkMode,
+                                onToggleTheme = toggleTheme,
+                                onOpenSettings = onOpenSettings,
+                                onOpenTasks = onOpenTasks,
+                                onOpenTaskDetail = onOpenTaskDetailById,
+                                onOpenSchedule = onOpenSchedule,
+                            )
+                        }
+
+                        PersistentTabSlot(
+                            route = ROUTE_TASKS,
+                            isVisited = ROUTE_TASKS in visitedRoutes,
+                            activeRoute = currentRoute,
+                            previousRoute = previousRoute,
+                            movingForward = movingForward,
+                            progressProvider = { transitionProgress.value },
+                        ) {
+                            TasksTabRoute(
+                                viewModel = viewModel,
+                                isDarkMode = isDarkMode,
+                                onToggleTheme = toggleTheme,
+                                onOpenAssistant = onOpenAssistantWithPerm,
+                                onOpenTaskDetail = onOpenTaskDetailById,
+                                onAddTask = onAddTaskClick,
+                            )
+                        }
+
+                        PersistentTabSlot(
+                            route = ROUTE_SCHEDULE,
+                            isVisited = ROUTE_SCHEDULE in visitedRoutes,
+                            activeRoute = currentRoute,
+                            previousRoute = previousRoute,
+                            movingForward = movingForward,
+                            progressProvider = { transitionProgress.value },
+                        ) {
+                            ScheduleTabRoute(
+                                viewModel = viewModel,
+                                isDarkMode = isDarkMode,
+                                onToggleTheme = toggleTheme,
+                                onOpenAssistant = onOpenAssistantPlain,
+                            )
+                        }
+
+                        PersistentTabSlot(
+                            route = ROUTE_ASSISTANT,
+                            isVisited = ROUTE_ASSISTANT in visitedRoutes,
+                            activeRoute = currentRoute,
+                            previousRoute = previousRoute,
+                            movingForward = movingForward,
+                            progressProvider = { transitionProgress.value },
+                        ) {
+                            AssistantTabRoute(
+                                viewModel = viewModel,
+                                isDarkMode = isDarkMode,
+                                onToggleTheme = toggleTheme,
+                            )
+                        }
+
+                        // Overlay FAB so Scaffold never re-layouts its body slot when switching tabs.
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = currentRoute == ROUTE_TASKS,
+                            enter = fadeIn(tween(150)) + scaleIn(tween(180, easing = FastOutSlowInEasing), initialScale = 0.85f),
+                            exit = fadeOut(tween(110)) + scaleOut(tween(130), targetScale = 0.85f),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 18.dp, bottom = 14.dp),
+                        ) {
                             FloatingActionButton(
-                                onClick = {
-                                    editingTask = null
-                                    showTaskSheet = true
-                                },
+                                onClick = onAddTaskClick,
                                 shape = RoundedCornerShape(14.dp),
                                 containerColor = MaterialTheme.colorScheme.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -229,139 +366,6 @@ fun JejakApp(viewModel: JejakViewModel) {
                                 Icon(
                                     imageVector = Icons.Rounded.Add,
                                     contentDescription = stringResource(R.string.action_add_task),
-                                )
-                            }
-                        }
-                    },
-                ) { innerPadding ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding),
-                        contentAlignment = Alignment.TopCenter,
-                    ) {
-                        // GPU-only directional fade + slight slide for silky 60fps tab transitions.
-                        NavHost(
-                            navController = navController,
-                            startDestination = ROUTE_TODAY,
-                            enterTransition = {
-                                val fromIdx = topDestinationIndexByRoute[initialState.destination.route] ?: 0
-                                val toIdx = topDestinationIndexByRoute[targetState.destination.route] ?: 0
-                                val forward = toIdx >= fromIdx
-                                fadeIn(animationSpec = tween(180, easing = FastOutSlowInEasing)) +
-                                    slideInHorizontally(animationSpec = tween(220, easing = FastOutSlowInEasing)) { fullWidth ->
-                                        if (forward) fullWidth / 14 else -fullWidth / 14
-                                    }
-                            },
-                            exitTransition = {
-                                val fromIdx = topDestinationIndexByRoute[initialState.destination.route] ?: 0
-                                val toIdx = topDestinationIndexByRoute[targetState.destination.route] ?: 0
-                                val forward = toIdx >= fromIdx
-                                fadeOut(animationSpec = tween(140, easing = FastOutSlowInEasing)) +
-                                    slideOutHorizontally(animationSpec = tween(180, easing = FastOutSlowInEasing)) { fullWidth ->
-                                        if (forward) -fullWidth / 18 else fullWidth / 18
-                                    }
-                            },
-                            popEnterTransition = {
-                                fadeIn(animationSpec = tween(180, easing = FastOutSlowInEasing)) +
-                                    slideInHorizontally(animationSpec = tween(220, easing = FastOutSlowInEasing)) { -it / 14 }
-                            },
-                            popExitTransition = {
-                                fadeOut(animationSpec = tween(140, easing = FastOutSlowInEasing)) +
-                                    slideOutHorizontally(animationSpec = tween(180, easing = FastOutSlowInEasing)) { it / 18 }
-                            },
-                        ) {
-                            composable(ROUTE_TODAY) {
-                                val todayState by viewModel.todayState.collectAsStateWithLifecycle()
-                                TodayScreen(
-                                    state = todayState,
-                                    isDarkMode = isDarkMode,
-                                    onToggleTheme = toggleTheme,
-                                    onOpenSettings = { showSettingsSheet = true },
-                                    onOpenTasks = { navigateTop(ROUTE_TASKS) },
-                                    onOpenTaskDetail = { taskId -> detailTaskId = taskId },
-                                    onOpenSchedule = { dayOfWeek ->
-                                        if (dayOfWeek != null) viewModel.selectScheduleDay(dayOfWeek)
-                                        navigateTop(ROUTE_SCHEDULE)
-                                    },
-                                )
-                            }
-
-                            composable(ROUTE_TASKS) {
-                                val tasksState by viewModel.tasksState.collectAsStateWithLifecycle()
-                                TasksScreen(
-                                    state = tasksState,
-                                    isDarkMode = isDarkMode,
-                                    onToggleTheme = toggleTheme,
-                                    onOpenAssistant = {
-                                        requestNotifPermissionIfNeeded()
-                                        navigateTop(ROUTE_ASSISTANT)
-                                    },
-                                    onFilterChange = { viewModel.setTaskFilter(it) },
-                                    onSubjectFilterChange = { viewModel.setSubjectFilter(it) },
-                                    onToggleSortBySubject = { viewModel.toggleSortBySubject() },
-                                    onToggleTask = { viewModel.toggleTaskCompleted(it) },
-                                    onOpenTaskDetail = { task -> detailTaskId = task.task.id },
-                                    onAddTask = {
-                                        editingTask = null
-                                        showTaskSheet = true
-                                    },
-                                )
-                            }
-
-                            composable(ROUTE_SCHEDULE) {
-                                val scheduleState by viewModel.scheduleState.collectAsStateWithLifecycle()
-                                ScheduleScreen(
-                                    state = scheduleState,
-                                    isDarkMode = isDarkMode,
-                                    onToggleTheme = toggleTheme,
-                                    onOpenAssistant = { navigateTop(ROUTE_ASSISTANT) },
-                                    onSelectDay = { viewModel.selectScheduleDay(it) },
-                                    onAddSubject = { name, colorHex, onCreated ->
-                                        viewModel.addSubject(name, colorHex, onCreated)
-                                    },
-                                    onSaveSlot = { id, dow, isBreak, subjectId, customTitle, start, end, books ->
-                                        viewModel.saveScheduleSlot(id, dow, isBreak, subjectId, customTitle, start, end, books)
-                                    },
-                                    onDeleteSlot = { viewModel.deleteScheduleSlot(it) },
-                                    onSaveUniform = { dow, uniform -> viewModel.saveDayUniform(dow, uniform) },
-                                    onSavePiket = { dow, piket -> viewModel.saveDayPiket(dow, piket) },
-                                    onSaveKas = { dow, amount -> viewModel.saveDayKas(dow, amount) },
-                                    onToggleAttendance = { dateKey, status -> viewModel.toggleAttendance(dateKey, status) },
-                                    onSaveExam = { id, subjectId, title, dateKey, startMinutes, room ->
-                                        viewModel.saveExam(id, subjectId, title, dateKey, startMinutes, room)
-                                    },
-                                    onDeleteExam = { viewModel.deleteExam(it) },
-                                )
-                            }
-
-                            composable(ROUTE_ASSISTANT) {
-                                val tasksState by viewModel.tasksState.collectAsStateWithLifecycle()
-                                val subjects by viewModel.subjects.collectAsStateWithLifecycle()
-                                val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
-                                val isAssistantLoading by viewModel.isAssistantLoading.collectAsStateWithLifecycle()
-                                val attachedAssistantTask by viewModel.attachedAssistantTask.collectAsStateWithLifecycle()
-                                val quizAttempts by viewModel.quizAttempts.collectAsStateWithLifecycle()
-
-                                AssistantScreen(
-                                    messages = chatMessages,
-                                    isLoading = isAssistantLoading,
-                                    isDarkMode = isDarkMode,
-                                    allTasks = tasksState.allTasks,
-                                    subjects = subjects,
-                                    attachedTask = attachedAssistantTask,
-                                    quizAttempts = quizAttempts,
-                                    onToggleTheme = toggleTheme,
-                                    onAttachTask = { viewModel.attachTaskToAssistant(it) },
-                                    onClearAttachedTask = { viewModel.clearAttachedAssistantTask() },
-                                    onClearChat = { viewModel.clearAssistantChat() },
-                                    onSendMessage = { text, photoPath ->
-                                        viewModel.sendAssistantMessage(text, photoPath)
-                                    },
-                                    onGenerateQuiz = { topic, count ->
-                                        viewModel.generateQuiz(topicPrompt = topic, questionCount = count)
-                                    },
-                                    onOpenQuiz = { quizId -> viewModel.openQuiz(quizId) },
                                 )
                             }
                         }
@@ -396,13 +400,13 @@ fun JejakApp(viewModel: JejakViewModel) {
                 onAskAssistant = {
                     detailTaskId = null
                     viewModel.attachTaskToAssistant(liveDetailTask.task.id)
-                    navigateTop(ROUTE_ASSISTANT)
+                    selectTab(ROUTE_ASSISTANT)
                 },
                 onCreateQuiz = {
                     val targetId = liveDetailTask.task.id
                     detailTaskId = null
                     viewModel.attachTaskToAssistant(targetId)
-                    navigateTop(ROUTE_ASSISTANT)
+                    selectTab(ROUTE_ASSISTANT)
                     viewModel.generateQuiz(topicPrompt = "", taskIdOverride = targetId, questionCount = 5)
                 },
             )
@@ -473,8 +477,186 @@ fun JejakApp(viewModel: JejakViewModel) {
 }
 
 /**
+ * Keeps a tab screen alive in composition while skipping placement (draw + touch + focus)
+ * whenever it is completely hidden. During tab transitions, animates purely on a GPU layer.
+ */
+@Composable
+private fun PersistentTabSlot(
+    route: String,
+    isVisited: Boolean,
+    activeRoute: String,
+    previousRoute: String?,
+    movingForward: Boolean,
+    progressProvider: () -> Float,
+    content: @Composable () -> Unit,
+) {
+    if (!isVisited) return
+
+    val showSlot = route == activeRoute || (route == previousRoute && previousRoute != activeRoute)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                layout(placeable.width, placeable.height) {
+                    if (!showSlot) {
+                        // Hidden tab: stays warm in memory, zero GPU draw calls, zero touch interception.
+                        return@layout
+                    }
+                    val slideSpan = placeable.width * 0.055f
+                    val isIncoming = route == activeRoute
+                    val hasPrevious = previousRoute != null
+                    placeable.placeWithLayer(x = 0, y = 0) {
+                        val progress = progressProvider()
+                        if (isIncoming) {
+                            if (hasPrevious && progress < 1f) {
+                                alpha = progress
+                                translationX = (if (movingForward) 1f else -1f) * slideSpan * (1f - progress)
+                            } else {
+                                alpha = 1f
+                                translationX = 0f
+                            }
+                        } else {
+                            // Outgoing tab
+                            alpha = (1f - progress).coerceIn(0f, 1f)
+                            translationX = (if (movingForward) -1f else 1f) * slideSpan * progress
+                        }
+                    }
+                }
+            },
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun TodayTabRoute(
+    viewModel: JejakViewModel,
+    isDarkMode: Boolean,
+    onToggleTheme: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenTasks: () -> Unit,
+    onOpenTaskDetail: (Long) -> Unit,
+    onOpenSchedule: (Int?) -> Unit,
+) {
+    val todayState by viewModel.todayState.collectAsStateWithLifecycle()
+    TodayScreen(
+        state = todayState,
+        isDarkMode = isDarkMode,
+        onToggleTheme = onToggleTheme,
+        onOpenSettings = onOpenSettings,
+        onOpenTasks = onOpenTasks,
+        onOpenTaskDetail = onOpenTaskDetail,
+        onOpenSchedule = onOpenSchedule,
+    )
+}
+
+@Composable
+private fun TasksTabRoute(
+    viewModel: JejakViewModel,
+    isDarkMode: Boolean,
+    onToggleTheme: () -> Unit,
+    onOpenAssistant: () -> Unit,
+    onOpenTaskDetail: (Long) -> Unit,
+    onAddTask: () -> Unit,
+) {
+    val tasksState by viewModel.tasksState.collectAsStateWithLifecycle()
+    TasksScreen(
+        state = tasksState,
+        isDarkMode = isDarkMode,
+        onToggleTheme = onToggleTheme,
+        onOpenAssistant = onOpenAssistant,
+        onFilterChange = remember(viewModel) { { viewModel.setTaskFilter(it) } },
+        onSubjectFilterChange = remember(viewModel) { { viewModel.setSubjectFilter(it) } },
+        onToggleSortBySubject = remember(viewModel) { { viewModel.toggleSortBySubject() } },
+        onToggleTask = remember(viewModel) { { viewModel.toggleTaskCompleted(it) } },
+        onOpenTaskDetail = remember(onOpenTaskDetail) { { task: TaskWithMembers -> onOpenTaskDetail(task.task.id) } },
+        onAddTask = onAddTask,
+    )
+}
+
+@Composable
+private fun ScheduleTabRoute(
+    viewModel: JejakViewModel,
+    isDarkMode: Boolean,
+    onToggleTheme: () -> Unit,
+    onOpenAssistant: () -> Unit,
+) {
+    val scheduleState by viewModel.scheduleState.collectAsStateWithLifecycle()
+    ScheduleScreen(
+        state = scheduleState,
+        isDarkMode = isDarkMode,
+        onToggleTheme = onToggleTheme,
+        onOpenAssistant = onOpenAssistant,
+        onSelectDay = remember(viewModel) { { viewModel.selectScheduleDay(it) } },
+        onAddSubject = remember(viewModel) {
+            { name: String, colorHex: Long, onCreated: (Long) -> Unit ->
+                viewModel.addSubject(name, colorHex, onCreated)
+            }
+        },
+        onSaveSlot = remember(viewModel) {
+            { id: Long, dow: Int, isBreak: Boolean, subjectId: Long?, customTitle: String, start: Int, end: Int, books: String ->
+                viewModel.saveScheduleSlot(id, dow, isBreak, subjectId, customTitle, start, end, books)
+            }
+        },
+        onDeleteSlot = remember(viewModel) { { viewModel.deleteScheduleSlot(it) } },
+        onSaveUniform = remember(viewModel) { { dow: Int, uniform: String -> viewModel.saveDayUniform(dow, uniform) } },
+        onSavePiket = remember(viewModel) { { dow: Int, piket: String -> viewModel.saveDayPiket(dow, piket) } },
+        onSaveKas = remember(viewModel) { { dow: Int, amount: Int -> viewModel.saveDayKas(dow, amount) } },
+        onToggleAttendance = remember(viewModel) { { dateKey: String, status -> viewModel.toggleAttendance(dateKey, status) } },
+        onSaveExam = remember(viewModel) {
+            { id: Long, subjectId: Long?, title: String, dateKey: String, startMinutes: Int, room: String ->
+                viewModel.saveExam(id, subjectId, title, dateKey, startMinutes, room)
+            }
+        },
+        onDeleteExam = remember(viewModel) { { viewModel.deleteExam(it) } },
+    )
+}
+
+@Composable
+private fun AssistantTabRoute(
+    viewModel: JejakViewModel,
+    isDarkMode: Boolean,
+    onToggleTheme: () -> Unit,
+) {
+    val tasksState by viewModel.tasksState.collectAsStateWithLifecycle()
+    val subjects by viewModel.subjects.collectAsStateWithLifecycle()
+    val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
+    val isAssistantLoading by viewModel.isAssistantLoading.collectAsStateWithLifecycle()
+    val attachedAssistantTask by viewModel.attachedAssistantTask.collectAsStateWithLifecycle()
+    val quizAttempts by viewModel.quizAttempts.collectAsStateWithLifecycle()
+
+    AssistantScreen(
+        messages = chatMessages,
+        isLoading = isAssistantLoading,
+        isDarkMode = isDarkMode,
+        allTasks = tasksState.allTasks,
+        subjects = subjects,
+        attachedTask = attachedAssistantTask,
+        quizAttempts = quizAttempts,
+        onToggleTheme = onToggleTheme,
+        onAttachTask = remember(viewModel) { { viewModel.attachTaskToAssistant(it) } },
+        onClearAttachedTask = remember(viewModel) { { viewModel.clearAttachedAssistantTask() } },
+        onClearChat = remember(viewModel) { { viewModel.clearAssistantChat() } },
+        onSendMessage = remember(viewModel) {
+            { text: String, photoPath: String? ->
+                viewModel.sendAssistantMessage(text, photoPath)
+            }
+        },
+        onGenerateQuiz = remember(viewModel) {
+            { topic: String, count: Int ->
+                viewModel.generateQuiz(topicPrompt = topic, questionCount = count)
+            }
+        },
+        onOpenQuiz = remember(viewModel) { { quizId: Long -> viewModel.openQuiz(quizId) } },
+    )
+}
+
+/**
  * Floating pill bottom navigation bar with 4 balanced tabs (Hari Ini, Tugas, Jadwal, Asisten).
- * Animates the active circular indicator purely on the GPU via graphicsLayer translationX.
+ * Reads animation state exclusively inside graphicsLayer lambdas so sliding never triggers recomposition.
  */
 @Composable
 private fun FloatingPillNavigationBar(
@@ -484,11 +666,11 @@ private fun FloatingPillNavigationBar(
 ) {
     val ext = JejakThemeTokens.colors
     val selectedIndex = destinations.indexOfFirst { it.route == currentRoute }.coerceAtLeast(0)
-    val animatedIndex by animateFloatAsState(
+    val animatedIndexState = animateFloatAsState(
         targetValue = selectedIndex.toFloat(),
         animationSpec = spring(
-            dampingRatio = 0.82f,
-            stiffness = Spring.StiffnessMedium,
+            dampingRatio = 0.86f,
+            stiffness = 460f,
         ),
         label = "pillIndicatorIndex",
     )
@@ -503,78 +685,81 @@ private fun FloatingPillNavigationBar(
             .padding(horizontal = 24.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Box(
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(64.dp)
-                .shadow(
-                    elevation = if (ext.isDark) 10.dp else 8.dp,
-                    shape = RoundedCornerShape(32.dp),
-                    ambientColor = Color.Black.copy(alpha = if (ext.isDark) 0.45f else 0.14f),
-                    spotColor = Color.Black.copy(alpha = if (ext.isDark) 0.45f else 0.14f),
-                )
-                .clip(RoundedCornerShape(32.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.96f))
-                .border(1.dp, ext.hairline.copy(alpha = 0.85f), RoundedCornerShape(32.dp))
-                .padding(horizontal = 10.dp)
-                .onSizeChanged { size -> rowWidthPx = size.width },
+                .graphicsLayer { },
+            shape = RoundedCornerShape(32.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.97f),
+            shadowElevation = if (ext.isDark) 8.dp else 6.dp,
+            tonalElevation = 0.dp,
         ) {
-            if (rowWidthPx > 0 && destinations.isNotEmpty()) {
-                val slotWidthPx = rowWidthPx.toFloat() / destinations.size
-                val targetCenterOffsetPx = (slotWidthPx - indicatorSizePx) / 2f
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .graphicsLayer {
-                            translationX = animatedIndex * slotWidthPx + targetCenterOffsetPx
-                        }
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary),
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxSize(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceEvenly,
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .border(1.dp, ext.hairline.copy(alpha = 0.85f), RoundedCornerShape(32.dp))
+                    .padding(horizontal = 10.dp)
+                    .onSizeChanged { size -> rowWidthPx = size.width },
             ) {
-                destinations.forEach { dest ->
-                    val selected = currentRoute == dest.route
-                    val interactionSource = remember { MutableInteractionSource() }
-                    val iconScale by animateFloatAsState(
-                        targetValue = if (selected) 1.08f else 1.0f,
-                        animationSpec = spring(
-                            dampingRatio = 0.72f,
-                            stiffness = Spring.StiffnessMediumLow,
-                        ),
-                        label = "navIconScale_${dest.route}",
-                    )
+                if (rowWidthPx > 0 && destinations.isNotEmpty()) {
+                    val slotWidthPx = rowWidthPx.toFloat() / destinations.size
+                    val targetCenterOffsetPx = (slotWidthPx - indicatorSizePx) / 2f
                     Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
+                            .align(Alignment.CenterStart)
+                            .graphicsLayer {
+                                translationX = animatedIndexState.value * slotWidthPx + targetCenterOffsetPx
+                            }
+                            .size(48.dp)
                             .clip(CircleShape)
-                            .clickable(
-                                interactionSource = interactionSource,
-                                indication = ripple(bounded = false, radius = 26.dp),
-                                onClick = { onNavigate(dest.route) },
-                            )
-                            .testTag(dest.testTag),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                            contentDescription = stringResource(dest.labelRes),
-                            tint = if (selected) MaterialTheme.colorScheme.onPrimary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .size(24.dp)
-                                .graphicsLayer {
-                                    scaleX = iconScale
-                                    scaleY = iconScale
-                                },
+                            .background(MaterialTheme.colorScheme.primary),
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    destinations.forEach { dest ->
+                        val selected = currentRoute == dest.route
+                        val interactionSource = remember(dest.route) { MutableInteractionSource() }
+                        val iconScaleState = animateFloatAsState(
+                            targetValue = if (selected) 1.08f else 1.0f,
+                            animationSpec = spring(
+                                dampingRatio = 0.78f,
+                                stiffness = 420f,
+                            ),
+                            label = "navIconScale_${dest.route}",
                         )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clip(CircleShape)
+                                .clickable(
+                                    interactionSource = interactionSource,
+                                    indication = ripple(bounded = false, radius = 26.dp),
+                                    onClick = { onNavigate(dest.route) },
+                                )
+                                .testTag(dest.testTag),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                contentDescription = stringResource(dest.labelRes),
+                                tint = if (selected) MaterialTheme.colorScheme.onPrimary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .graphicsLayer {
+                                        val s = iconScaleState.value
+                                        scaleX = s
+                                        scaleY = s
+                                    },
+                            )
+                        }
                     }
                 }
             }

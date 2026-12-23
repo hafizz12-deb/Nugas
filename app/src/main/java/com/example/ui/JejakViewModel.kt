@@ -596,7 +596,7 @@ class JejakViewModel(
                 Log.e(TAG, "Quiz generation failed", e)
                 _chatMessages.value = _chatMessages.value + AssistantChatMessage(
                     isUser = false,
-                    text = e.localizedMessage ?: "Gagal membuat kuis. Silakan coba lagi.",
+                    text = formatAiError(e, "Gagal membuat kuis. Silakan coba lagi."),
                     isError = true,
                 )
             } finally {
@@ -1129,12 +1129,25 @@ class JejakViewModel(
                 Log.e(TAG, "Assistant request failed", e)
                 _chatMessages.value = _chatMessages.value + AssistantChatMessage(
                     isUser = false,
-                    text = e.localizedMessage ?: "Gagal menghubungi asisten AI.",
+                    text = formatAiError(e, "Gagal menghubungi asisten AI."),
                     isError = true,
                 )
             } finally {
                 _isAssistantLoading.value = false
             }
+        }
+    }
+
+    private fun formatAiError(e: Exception, fallback: String): String {
+        val raw = e.localizedMessage?.trim().orEmpty()
+        val lower = raw.lowercase()
+        return when {
+            "app check" in lower || "attestation" in lower || ("403" in lower && "firebase" in lower) ->
+                "Verifikasi Firebase App Check ditolak (403). Pada APK debug dari GitHub Actions, daftarkan token debug App Check di Firebase Console atau uji fitur AI lewat preview AI Studio. ($raw)"
+            "unable to resolve host" in lower || "failed to connect" in lower || "network" in lower ->
+                "Tidak ada koneksi internet atau server AI tidak terjangkau. Periksa jaringan lalu coba lagi."
+            raw.isNotEmpty() -> raw
+            else -> fallback
         }
     }
 
