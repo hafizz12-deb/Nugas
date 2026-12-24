@@ -122,6 +122,19 @@ jobs:
           echo "SIGNING_SHA256=${SIGNING_SHA256:-unavailable}" >> "${GITHUB_ENV}"
           echo "Release signing keystore is ready (SHA-256: ${SIGNING_SHA256:-unavailable})."
 
+      - name: Write google-services.json from secret
+        env:
+          FIREBASE_GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          set -euo pipefail
+          if [ -n "${FIREBASE_GOOGLE_SERVICES_JSON}" ]; then
+            mkdir -p app
+            printf '%s\n' "${FIREBASE_GOOGLE_SERVICES_JSON}" > app/google-services.json
+            echo "Wrote app/google-services.json from GitHub Secret."
+          else
+            echo "Secret GOOGLE_SERVICES_JSON is not set; checking repository file next."
+          fi
+
       - name: Check Firebase configuration
         run: |
           if [ -f "app/google-services.json" ] && [ -s "app/google-services.json" ]; then
