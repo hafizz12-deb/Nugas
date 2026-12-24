@@ -114,7 +114,13 @@ jobs:
           echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "${GITHUB_ENV}"
           echo "STORE_PASSWORD=${FINAL_STORE_PASS}" >> "${GITHUB_ENV}"
           echo "KEY_PASSWORD=${FINAL_KEY_PASS}" >> "${GITHUB_ENV}"
-          echo "Release signing keystore is ready."
+
+          CERT_INFO="$("${KEYTOOL_BIN}" -list -v -keystore "${KEYSTORE_FILE}" -storepass "${FINAL_STORE_PASS}" 2>/dev/null || true)"
+          SIGNING_SHA1="$(printf '%s\n' "${CERT_INFO}" | awk -F': ' '/SHA1:/ {gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2; exit}')"
+          SIGNING_SHA256="$(printf '%s\n' "${CERT_INFO}" | awk -F': ' '/SHA256:/ {gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2; exit}')"
+          echo "SIGNING_SHA1=${SIGNING_SHA1:-unavailable}" >> "${GITHUB_ENV}"
+          echo "SIGNING_SHA256=${SIGNING_SHA256:-unavailable}" >> "${GITHUB_ENV}"
+          echo "Release signing keystore is ready (SHA-256: ${SIGNING_SHA256:-unavailable})."
 
       - name: Check Firebase configuration
         run: |
@@ -228,13 +234,20 @@ jobs:
 
           NOTES_FILE="$(mktemp "${RUNNER_TEMP}/release-notes.XXXXXX")"
           cat <<EOF > "${NOTES_FILE}"
-          This is an automatically generated **release** APK built by GitHub Actions (Firebase App Check uses reCAPTCHA, no per-device debug token required).
+          This is an automatically generated **release** APK built by GitHub Actions.
 
           - **Workflow run number:** ${GITHUB_RUN_NUMBER}
           - **Workflow run attempt:** ${GITHUB_RUN_ATTEMPT}
           - **Source commit SHA:** \`${GITHUB_SHA}\`
           - **Signing mode:** ${SIGNING_MODE:-ephemeral}
+          - **Signing certificate SHA-256:** \`${SIGNING_SHA256:-unavailable}\`
           EOF
+          if [ "${SIGNING_MODE:-ephemeral}" = "ephemeral" ]; then
+            cat <<'EOF' >> "${NOTES_FILE}"
+
+          > **Important for Firebase App Check (AI Assistant):** No `RELEASE_KEYSTORE_BASE64` GitHub Secret is configured, so this APK was signed with a one-time ephemeral certificate. Sideloaded release APKs signed with an unregistered certificate will get HTTP 403 from Firebase App Check (reCAPTCHA Enterprise). Configure `RELEASE_KEYSTORE_BASE64`, `RELEASE_STORE_PASSWORD`, and `RELEASE_KEY_PASSWORD` in GitHub Secrets and register that keystore's SHA-256 in Firebase Console & Google Cloud reCAPTCHA Enterprise.
+          EOF
+          fi
 
           gh release create "${RELEASE_TAG}" \
             "${ASSET_PATH}" \
@@ -274,6 +287,13 @@ jobs:
               echo "- **Release title:** ${RELEASE_TITLE}"
               echo "- **Release page:** ${RELEASE_URL}"
               echo "- **APK filename:** \`app-release.apk\`"
+              echo "- **Signing mode:** \`${SIGNING_MODE:-ephemeral}\`"
+              echo "- **Signing SHA-1:** \`${SIGNING_SHA1:-unavailable}\`"
+              echo "- **Signing SHA-256:** \`${SIGNING_SHA256:-unavailable}\`"
+              if [ "${SIGNING_MODE:-ephemeral}" = "ephemeral" ]; then
+                echo ""
+                echo "> **Note (App Check 403 on sideloaded release APK):** Using an ephemeral keystore means each CI run creates a new signing certificate. Configure \`RELEASE_KEYSTORE_BASE64\`, \`RELEASE_STORE_PASSWORD\`, and \`RELEASE_KEY_PASSWORD\` in GitHub Secrets, then add the resulting SHA-256 to Google Cloud reCAPTCHA Enterprise and Firebase Console so AI Assistant passes App Check on sideloaded release APKs."
+              fi
               echo "- **Backup artifact:** \`app-release-apk\` remains available in GitHub Actions."
             } >> "${GITHUB_STEP_SUMMARY}"
           else

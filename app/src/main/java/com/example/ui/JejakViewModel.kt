@@ -6,11 +6,15 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
 import com.example.ai.AssistantActionType
+import com.example.ai.FormattedAiError
 import com.example.ai.ScheduleAssistantContext
 import com.example.ai.TaskAssistantEngine
 import com.example.ai.TaskQuiz
 import com.example.ai.ensureFirebaseInitialized
+import com.example.ai.formatAppCheckFailureMessage
+import com.example.ai.getAppCheckDiagnosticDetail
 import com.example.ai.getDebugAppCheckToken
+import com.example.ai.getSigningCertSha256
 import com.example.ai.lastFirebaseInitError
 import com.example.data.JejakRepository
 import com.example.data.ThemePreferences
@@ -659,12 +663,13 @@ class JejakViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Quiz generation failed", e)
-                val (errText, debugToken) = formatAiError(e, "Gagal membuat kuis. Silakan coba lagi.")
+                val formatted = formatAiError(e, "Gagal membuat kuis. Silakan coba lagi.")
                 _chatMessages.value = _chatMessages.value + AssistantChatMessage(
                     isUser = false,
-                    text = errText,
+                    text = formatted.message,
                     isError = true,
-                    debugTokenToCopy = debugToken,
+                    debugTokenToCopy = formatted.copyValue,
+                    copyButtonLabel = formatted.copyLabel,
                 )
             } finally {
                 _isAssistantLoading.value = false
@@ -1239,12 +1244,13 @@ class JejakViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Assistant request failed", e)
-                val (errText, debugToken) = formatAiError(e, "Gagal menghubungi asisten AI.")
+                val formatted = formatAiError(e, "Gagal menghubungi asisten AI.")
                 _chatMessages.value = _chatMessages.value + AssistantChatMessage(
                     isUser = false,
-                    text = errText,
+                    text = formatted.message,
                     isError = true,
-                    debugTokenToCopy = debugToken,
+                    debugTokenToCopy = formatted.copyValue,
+                    copyButtonLabel = formatted.copyLabel,
                 )
             } finally {
                 _isAssistantLoading.value = false
@@ -1252,24 +1258,27 @@ class JejakViewModel(
         }
     }
 
-    private fun formatAiError(e: Exception, fallback: String): Pair<String, String?> {
+    private suspend fun formatAiError(e: Exception, fallback: String): FormattedAiError {
         val raw = e.localizedMessage?.trim().orEmpty()
         val lower = raw.lowercase()
         val isAppCheckError = "app check" in lower || "attestation" in lower || ("403" in lower && "firebase" in lower)
         return when {
             isAppCheckError -> {
-                val token = if (BuildConfig.DEBUG) getDebugAppCheckToken(appContext) else null
-                val msg = if (!token.isNullOrBlank()) {
-                    "Verifikasi Firebase App Check ditolak (403). Salin token debug di bawah lalu daftarkan di Firebase Console (App Check → Apps → com.aistudio.jejak.krmvpt → Manage debug tokens), atau uji AI lewat pratinjau AI Studio."
-                } else {
-                    "Verifikasi Firebase App Check ditolak (403). Pada APK debug dari GitHub Actions, daftarkan token debug App Check di Firebase Console atau uji fitur AI lewat preview AI Studio. ($raw)"
-                }
-                msg to token
+                val diagnosticDetail = getAppCheckDiagnosticDetail(appContext)
+                val debugToken = if (BuildConfig.DEBUG) getDebugAppCheckToken(appContext) else null
+                val signingSha256 = if (!BuildConfig.DEBUG) getSigningCertSha256(appContext) else null
+                formatAppCheckFailureMessage(
+                    isDebugBuild = BuildConfig.DEBUG,
+                    rawError = raw,
+                    debugToken = debugToken,
+                    signingSha256 = signingSha256,
+                    diagnosticDetail = diagnosticDetail,
+                )
             }
             "unable to resolve host" in lower || "failed to connect" in lower || "network" in lower ->
-                "Tidak ada koneksi internet atau server AI tidak terjangkau. Periksa jaringan lalu coba lagi." to null
-            raw.isNotEmpty() -> raw to null
-            else -> fallback to null
+                FormattedAiError("Tidak ada koneksi internet atau server AI tidak terjangkau. Periksa jaringan lalu coba lagi.")
+            raw.isNotEmpty() -> FormattedAiError(raw)
+            else -> FormattedAiError(fallback)
         }
     }
 

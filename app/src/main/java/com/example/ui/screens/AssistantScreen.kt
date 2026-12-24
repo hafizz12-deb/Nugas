@@ -139,6 +139,7 @@ data class AssistantChatMessage(
     val quiz: TaskQuiz? = null,
     val isError: Boolean = false,
     val debugTokenToCopy: String? = null,
+    val copyButtonLabel: String? = null,
 )
 
 private val quickSuggestions = listOf(
@@ -1569,7 +1570,7 @@ private fun ChatBubble(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (tokenCopied) "Token tersalin" else "Salin token debug",
+                            text = if (tokenCopied) "Tersalin" else (msg.copyButtonLabel ?: "Salin token debug"),
                             style = MaterialTheme.typography.labelMedium,
                         )
                     }
